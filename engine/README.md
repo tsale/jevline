@@ -22,6 +22,7 @@ node engine/src/cli.ts analyze export.ndjson --seed name:2.8.exe \
 
 - `inspect` parses the input and reports what it found (sources, event kinds, processes, links, timings) without calling Jev. With `--find <image>` it lists every start of that image with an ID you can use as the seed.
 - `analyze` runs the investigation and prints the incident in time order with how each process joined and Jev's probability. `--out` writes `report.json` and `requests.jsonl`, which holds every exact request sent to Jev.
+- `adjudicate` runs the same investigation, then asks Jev "Is this item part of the intrusion?" about each `--item` (repeatable): a file (`file:C:\…\Startup\Updater.lnk`), an event ID (the job or process behind it) or any seed selector. Jev sees up to three routes from the incident to the item, at most four links each. The answer is `part_of_intrusion`, `not_part`, or `undetermined` when it falls within `--margin` of `--threshold` or no route connects the item at all (then Jev isn't asked). `--out` adds `adjudication.json`.
 - `--offline` swaps Jev for a stand-in that scores links by type only. Use it to try the engine or measure speed; its results are labelled and are not Jev decisions.
 
 The seed can be a process (an event ID such as `line-12057` or the export's own `_id`, `name:<image>` for its earliest start, or `guid:<ID>` with any source's process ID, such as a Sysmon GUID or an Elastic Defend `entity_id`) or another entity: `ip:198.51.100.66`, `domain:evil.example`, `user:svc_backup` or `host:srv-01`. The TypeSafe key comes from `TYPESAFE_API_KEY`, or from a private `.env` file (`chmod 600`) given with `--key-file`, in the current directory, or in the repository root.
@@ -99,7 +100,21 @@ files ─▶ read ─▶ normalize ─▶ processes ─▶ links ─▶ rounds o
    | `dropped_and_ran` | the last process to write the file (or one with the same SHA-256) a process started from |
    | `dropped_and_loaded` | the last process to write a DLL another process loaded |
    | `pipe` | the creator and a client of a named pipe |
-   | `persisted_and_ran` | a Run key, Winlogon or logon-script value, service, scheduled task or IFEO entry, linked to the next start of the payload it launches |
+   | `persisted_and_ran` | a Run key, Winlogon or logon-script value, service, scheduled task, IFEO entry or Startup-folder shortcut, linked to the next start of the payload it launches |
+   | `persists` | the process that registered that persistence (or, when a service did it, the job or process that asked it to) and the last process to write the payload before the registration, linked to the registration itself |
+
+   **Work done through an intermediary.** Windows services do work on a process's behalf: BITS downloads and copies files, the Task Scheduler and WMI start programs, Explorer creates shortcuts. Linking the service process would pull in everything it ever did for anyone. Instead, each request becomes its own **job** with only that request's work:
+
+   | Link | From |
+   |---|---|
+   | `requested_job` | the process that created a BITS job (BITS-Client event 3 `processPath`/`processId`, or 16403) to the job |
+   | `carried_out` | the service process (`svchost.exe -s BITS`) to the job it ran, shown for context; the service itself never joins |
+   | `handed_off` | the process that wrote a file to the job or process that then copied or renamed it (Elastic Defend `file.Ext.original.path`), so a payload moved by another process keeps its origin |
+   | `near_in_time` | when a service wrote into a Startup folder and nothing logged who asked, the actions in the 10 s before it, as a timing-only lead; Jev is told it's timing only |
+
+   A job's writes to its destination (and the temp files it renamed from) belong to the job, so the shortcut BITS placed in the Startup folder is the job's, and its `persists` link starts at the job. Jobs other processes requested (Edge's updater, Windows Update) stay outside the incident: they have no link from it. Startup shortcuts are resolved to their target through the app-compat inventory (`InventoryApplicationShortcut` `ShortcutPath`/`ShortcutTargetPath`) when the shortcut's own write doesn't say. Causality still applies: a job an injected process requested counts only if it came after the injection.
+
+   In a live test where a loader had BITS copy a shortcut into the user's Startup folder, the loader's job joined the incident and `adjudicate` on the shortcut answered `part_of_intrusion`, while the browser updater jobs the same service ran on that host were all rejected. Before this, the shortcut's only writer was `svchost.exe` and nothing connected it to the incident.
 
    Between processes and the accounts, hosts, addresses and domains in logs without processes (authentication, firewall, proxy, DNS, web server). These are followed both ways, so a C2 address reached from an incident process leads to every later process or host that contacts it:
 
@@ -238,6 +253,7 @@ That's why the default is one candidate per request.
 - **Rate limits are unknown.** TypeSafe doesn't publish them; 429 and 529 answers are retried with backoff. Lower `--concurrency` if you see many retries.
 - **Unstructured text is only lightly understood.** Plain-text lines are read as `key=value` pairs plus the message; free-form messages (classic syslog) aren't yet reduced to templates, so they rarely carry a process chain.
 - **No link from an account to the processes it ran.** An account joins through logons, but the processes it then started on a host don't join through it (that would pull in a user's whole working day). Seed one of those processes to follow it.
+- **BITS is the only intermediary with its own log mapping.** Task Scheduler, WMI and SCM requests still link through Elastic Defend's `effective_parent` and `persisted_and_ran`, not as jobs. BITS jobs need the `Microsoft-Windows-Bits-Client/Operational` channel; without it, a Startup write by the service falls back to `near_in_time`, which Jev scores too low to join on its own.
 - **No remote-execution links yet.** Hosts connect through logons and shared addresses, but a process started remotely (PsExec, WMI, WinRM) isn't linked to the process that started it.
 - **Only what the telemetry records.** Without Sysmon 8/10 or EDR API events there are no injection links; with Security 4688 alone only lineage is visible. The reproducibility tests show exactly this degradation.
 - **One JSON document is read whole**, which V8 limits to about 512 MB. Use NDJSON for larger exports.

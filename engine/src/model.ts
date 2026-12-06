@@ -13,6 +13,7 @@ export type Kind =
   | 'registry_set'
   | 'pipe_create' | 'pipe_connect'
   | 'service_install' | 'task_create'
+  | 'broker_request'  // A asked a system service (BITS, the Task Scheduler, WMI...) to act for it; `broker` has the job
   | 'logon' | 'logon_failed'  // an account logged on (or tried to) to a host, from somewhere
   | 'http_request'            // a web request from a client to a server
   | 'other';
@@ -75,6 +76,11 @@ export interface Event {
   dns_answer?: true;
   reg?: {key?: string; value?: string};
   pipe?: string;
+  /** file_create: the path the file had before this rename (Elastic Defend's file.Ext.original.path). */
+  file_from?: string;
+  /** broker_request: what the process asked the service to do. `job` identifies the request across its
+   * records; `source` and `dest` are the files it copies (a URL as the source for a download). */
+  broker?: {service: string; job?: string; title?: string; source?: string; dest?: string};
   /** service_install / task_create: the image or command the service or task runs. */
   launches?: string;
   /** logon / logon_failed / http_request: the account involved (canonical user name). */
@@ -89,13 +95,15 @@ export interface Event {
 
 /** What a node of the incident graph is. Processes carry an execution chain; the others are what an
  * intrusion moves through in logs without processes (authentication, firewall, proxy, web server). */
-export type EntityType = 'process' | 'host' | 'user' | 'ip' | 'domain';
+export type EntityType = 'process' | 'host' | 'user' | 'ip' | 'domain' | 'job';
 
 /** One node of the incident graph: a process merged from every event that identifies it, or another
  * entity (an account, host, address or domain) with the events it appears in. */
 export interface ProcessNode {
   /** "g:<host>:<guid>" or "p:<host>:<pid>:<start µs | first-seen µs>" for processes; "user:alice",
-   * "host:ws-01", "ip:203.0.113.9", "domain:evil.example" for other entities. */
+   * "host:ws-01", "ip:203.0.113.9", "domain:evil.example" for other entities; "job:<host>:<service>:<id>"
+   * for a job a shared system service carried out for another process (so the service process itself,
+   * which works for every program, never joins an incident because of one request). */
   key: string;
   type: EntityType;
   host: string;
@@ -128,6 +136,12 @@ export type LinkType =
   | 'dropped_and_loaded'   // A wrote a DLL that B loaded
   | 'pipe'                 // B connected to a named pipe A created
   | 'persisted_and_ran'    // A registered a run key / service / task that later started B
+  | 'requested_job'        // process A asked a system service to carry out job B (BITS job creation...)
+  | 'carried_out'          // the service process A did job B's work (its file writes)
+  | 'handed_off'           // A wrote the file that B (a job, or a process renaming it) copied or moved on
+  | 'persists'             // A runs or wrote the program that B registered to start automatically
+  | 'near_in_time'         // A acted seconds before a service started on demand for job B, whose requester
+                          // no log records: timing only, never conclusive
   // Between entities, followed both ways:
   | 'contacted'            // a process or host connected to (or looked up) an address or domain
   | 'logged_on'            // an account logged on to a host

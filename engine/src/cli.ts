@@ -10,6 +10,7 @@ import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
 import {FORMATS, type Format} from './read.ts';
 import {analyze, defaultThreads, findSeed, iso, load, unfold, type Input, type Report} from './analyze.ts';
+import {adjudicateItems} from './pipeline.ts';
 import {JevClient, MODEL, lazyModel, typesafe} from './jev.ts';
 import {standIn} from './standin.ts';
 import {fingerprint, learn, SchemaCache, type Mapping} from './schema.ts';
@@ -19,6 +20,7 @@ import {relative} from './investigate.ts';
 const HELP = `Usage:
   jevline analyze <log files...> --seed <selector> --context <text> [options]
   jevline inspect <log files...> [--find <image name>] [--format ...]
+  jevline adjudicate <log files...> --seed <selector> --context <text> --item <selector> [--item ...] [options]
 
 Log files: JSON, NDJSON, CSV/TSV or plain text, one event per line; several files are combined. Logs from a
 schema the engine doesn't know (any EDR or other source) are understood by asking Jev once per event type.
@@ -32,6 +34,8 @@ Options:
   --entity-threshold <p>  ...an address, domain, account or host nothing outside the incident touched, or a process
                           running a file the incident wrote, started by persistence it registered (default 0.5)
   --also <selector>       Another analyst-confirmed starting point, investigated with the seed (repeatable)
+  --item <selector>       adjudicate: an item to decide "Is this part of the intrusion?" for, after the investigation
+                          (repeatable): an event ID (an alert's source record), file:<path>, or any seed selector
   --context-lines         Also report the [input, line] of every record a later run needs instead of these logs
   --batch <n>             Candidates per Jev request (default 1: each decision rests on its own evidence)
   --margin <p>            Flag decisions this close to the threshold for review (default 0.05)
@@ -133,13 +137,13 @@ function printReport(report: Report) {
 
 async function main(argv: string[]) {
   const {values, positionals} = parseArgs({args: argv, allowPositionals: true, options: {
-    seed: {type: 'string'}, also: {type: 'string', multiple: true}, context: {type: 'string'}, format: {type: 'string', default: 'auto'},
+    seed: {type: 'string'}, also: {type: 'string', multiple: true}, item: {type: 'string', multiple: true}, context: {type: 'string'}, format: {type: 'string', default: 'auto'},
     threshold: {type: 'string'}, 'entity-threshold': {type: 'string'}, 'context-lines': {type: 'boolean', default: false}, margin: {type: 'string'}, batch: {type: 'string'}, concurrency: {type: 'string'}, rounds: {type: 'string'},
     'max-candidates': {type: 'string'}, model: {type: 'string', default: MODEL}, out: {type: 'string'}, cache: {type: 'string'}, schemas: {type: 'string'},
     offline: {type: 'boolean', default: false}, ungrouped: {type: 'boolean', default: false}, json: {type: 'boolean', default: false}, find: {type: 'string'}, 'key-file': {type: 'string'}, threads: {type: 'string'}, help: {type: 'boolean', short: 'h'},
   }});
   const [command, ...files] = positionals;
-  if (values.help || !command || !['analyze', 'inspect'].includes(command)) { console.log(HELP); return command && !values.help ? 2 : 0; }
+  if (values.help || !command || !['analyze', 'inspect', 'adjudicate'].includes(command)) { console.log(HELP); return command && !values.help ? 2 : 0; }
   if (!files.length) throw new Error('give at least one log file');
   if (!(FORMATS as readonly string[]).includes(values.format!)) throw new Error(`--format must be one of ${FORMATS.join(', ')}`);
   const inputs: Input[] = files.map(path => ({path, format: values.format as Format}));
@@ -181,6 +185,7 @@ async function main(argv: string[]) {
     return 0;
   }
 
+  if (command === 'adjudicate' && !values.item?.length) throw new Error('adjudicate needs at least one --item');
   if (!values.seed) throw new Error('--seed is required (an event ID, name:<image>, guid:<GUID>, ip:, domain:, user: or host:)');
   if (!values.context) throw new Error('--context is required: why the seed is confirmed malicious');
   let transport, transportName;
@@ -202,14 +207,27 @@ async function main(argv: string[]) {
   const {key, note} = findSeed(loaded, values.seed);
   const confirmed = (values.also ?? []).map(selector => findSeed(loaded, selector).key).filter(k => k !== key);
   const client = new JevClient(transport, clientOptions);
-  const {report} = await analyze(loaded, key, client, {
+  const investigateOptions = {
     description: values.context, model: await resolve(), threshold: number(values.threshold, 0.8, 'threshold', 0, 1),
     entityThreshold: number(values['entity-threshold'], 0.5, 'entity-threshold', 0, 1), context: values['context-lines'],
     margin: number(values.margin, 0.05, 'margin', 0, 1), batchSize: number(values.batch, 1, 'batch', 1, 200), maxRounds: number(values.rounds, 20, 'rounds', 1, 1000),
     maxCandidatesPerRound: number(values['max-candidates'], 2000, 'max-candidates', 1), transport: transportName,
     group: !values.ungrouped, confirmed,
-  }, note);
+  };
+  const {report, investigation} = await analyze(loaded, key, client, investigateOptions, note);
   if (values.out) writeFileSync(join(values.out, 'report.json'), JSON.stringify(report, null, 1) + '\n', {mode: 0o600});
+  if (command === 'adjudicate') {
+    const determinations = await adjudicateItems(loaded, key, investigation, values.item!, client, investigateOptions);
+    if (values.out) writeFileSync(join(values.out, 'adjudication.json'), JSON.stringify(determinations, null, 1) + '\n', {mode: 0o600});
+    if (values.json) console.log(JSON.stringify(determinations, null, 1));
+    else for (const d of determinations) {
+      console.log(`${d.item}: ${d.determination}${d.probability !== undefined ? ` (Jev ${Math.round(d.probability * 100)}%, threshold ${d.threshold})` : ''}` +
+        `${d.name ? ` — ${d.name}` : ''}${d.reason ? ` — ${d.reason}` : ''}`);
+      for (const path of d.paths) console.log(`   ${path.map(s => `${s.from} ${s.what} → ${s.to}`).join(' | ')}`);
+    }
+    if (transportName !== 'typesafe') console.log('Offline stand-in: not Jev determinations.');
+    return 0;
+  }
   if (values.json) console.log(JSON.stringify(report, null, 1));
   else printReport(report);
   return 0;

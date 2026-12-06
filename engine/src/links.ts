@@ -68,6 +68,29 @@ export const PERSISTENCE_KEY = new RegExp('\\\\(' + [
 /** Link types followed in both directions (either end may already be in the incident): a C2 address
  * reached from an incident process leads to every later process or host that contacts it, an attacker
  * address to the accounts it used and the hosts it reached, and so on. */
+/** Files Windows runs at a user's logon just for being there: the per-user and all-users Startup folders. */
+export const STARTUP = /\\start menu\\programs\\startup\\[^\\]+$/i;
+
+/** App-compatibility inventory (written by Windows itself, later) names each shortcut's target. */
+const SHORTCUT = /\\InventoryApplicationShortcut\\([^\\]+)\\(ShortcutPath|ShortcutTargetPath)$/i;
+
+/** How long after a job's last request record its service may still write the job's files. */
+const JOB_WINDOW = 300_000_000;
+/** Timing-only fallback: how long before a service started on demand (or acted) another process's action may be. */
+export const TIMING = 10_000_000;
+
+/** Shared Windows processes that act for other programs: a service host (svchost.exe -s <service>), the service
+ * control manager, WMI's provider host and COM surrogates. What they do for one request is a job, not theirs. */
+export function brokerService(n: ProcessNode | undefined): string | undefined {
+  if (n?.type !== 'process') return undefined;
+  const name = (n.name ?? (n.path ? n.path.split('\\').pop() : '') ?? '').toLowerCase();
+  if (name === 'svchost.exe') return /\s-s\s+(\S+)/i.exec(n.cmd ?? '')?.[1] ?? 'svchost';
+  if (name === 'services.exe') return 'Service Control Manager';
+  if (name === 'wmiprvse.exe') return 'WMI';
+  if (name === 'dllhost.exe') return 'COM surrogate';
+  return undefined;
+}
+
 export const UNDIRECTED: ReadonlySet<LinkType> = new Set(['pipe', 'contacted', 'logged_on', 'logon_from', 'used_account', 'failed_logon', 'requested']);
 
 export interface Graph {
@@ -77,6 +100,7 @@ export interface Graph {
 }
 
 interface Write { t: number | null; key: string; seq: number }
+interface Registration { seq: number; t: number | null; path: string; what: string }
 
 export function buildLinks(events: Event[], processes: Processes): Graph {
   const {nodes, actor, target} = processes;
@@ -127,6 +151,10 @@ export function buildLinks(events: Event[], processes: Processes): Graph {
   const hashes = new Map<string, Write[]>();    // sha256 of written file -> writes
   const pipes = new Map<string, Write[]>();     // pipe name -> creations
   const persisted = new Map<string, Write[]>(); // launched path -> registrations
+  const registrations: Registration[] = [];    // before their registrant is known (a process, or a job a service did)
+  const writeOf = new Map<number, Write[]>();   // file_create seq -> its entries in writes/hashes (re-keyed to a job)
+  const creates: number[] = [];                 // file_create seqs, in time order
+  const requests: number[] = [];                // broker_request seqs, in time order
   const push = (map: Map<string, Write[]>, k: string, w: Write) => { const list = map.get(k); if (list) list.push(w); else map.set(k, [w]); };
   // The last write before time t. One a little after t (within the clock difference between sources)
   // counts only when nothing was written before: a malware loop that rewrites a file right after
@@ -169,9 +197,16 @@ export function buildLinks(events: Event[], processes: Processes): Graph {
         if (to && to !== from && e.access !== undefined && (e.access & PROCESS_CREATE_PROCESS)) push(createHandles, to, {t: e.t, key: from, seq: i});
         break;
       }
-      case 'file_create':
-        if (e.file_path) push(writes, pathKey(e.file_path), {t: e.t, key: from, seq: i});
-        if (e.file_sha256) push(hashes, e.file_sha256, {t: e.t, key: from, seq: i});
+      case 'file_create': {
+        const entries: Write[] = [];
+        if (e.file_path) { const w = {t: e.t, key: from, seq: i}; push(writes, pathKey(e.file_path), w); entries.push(w); }
+        if (e.file_sha256) { const w = {t: e.t, key: from, seq: i}; push(hashes, e.file_sha256, w); entries.push(w); }
+        writeOf.set(i, entries);
+        creates.push(i);
+        break;
+      }
+      case 'broker_request':
+        requests.push(i);
         break;
       case 'image_load': {
         const w = e.file_path ? lastBefore(writes.get(pathKey(e.file_path)), e.t, from) : undefined;
@@ -188,11 +223,11 @@ export function buildLinks(events: Event[], processes: Processes): Graph {
       }
       case 'registry_set':
         if (e.reg?.key && PERSISTENCE_KEY.test(e.reg.key)) {
-          for (const p of launchedPaths(e.reg.value)) push(persisted, p, {t: e.t, key: from, seq: i});
+          for (const p of launchedPaths(e.reg.value)) registrations.push({seq: i, t: e.t, path: p, what: e.reg.key});
         }
         break;
       case 'service_install': case 'task_create':
-        for (const p of launchedPaths(e.launches)) push(persisted, p, {t: e.t, key: from, seq: i});
+        for (const p of launchedPaths(e.launches)) registrations.push({seq: i, t: e.t, path: p, what: e.launches!});
         break;
     }
   }
@@ -228,6 +263,158 @@ export function buildLinks(events: Event[], processes: Processes): Graph {
       if (list) list.push(n); else startsByPath.set(pathKey(n.path), [n]);
     }
   }
+  // ---- Work carried by an intermediary -----------------------------------------------------------
+  // A shared system service (BITS, the Task Scheduler, WMI...) acts for whichever process asks it, so it never
+  // joins an incident itself: each job it did becomes its own node, linked to the process that requested it,
+  // to the service process that did the work, and through the files the job copied and the program it registers.
+  const jobNode = (key: string, host: string, name: string, t: number | null, seq: number): string => {
+    let n = nodes.get(key);
+    if (!n) { n = {key, type: 'job', host, name, start: null, firstSeen: t, end: null, events: [], starts: []}; nodes.set(key, n); }
+    else if (t !== null && (n.firstSeen === null || t < n.firstSeen)) n.firstSeen = t;
+    if (!n.events.includes(seq)) n.events.push(seq);
+    return key;
+  };
+  const jobOfWrite = new Map<number, string>();  // file_create seq -> the job it was part of
+  const assign = (i: number, job: string) => {
+    jobOfWrite.set(i, job);
+    jobNode(job, events[i]!.host, nodes.get(job)!.name!, events[i]!.t, i);
+    for (const w of writeOf.get(i) ?? []) w.key = job;
+  };
+  /** A file the same process wrote just before and then renamed to this one (BITS's BIT*.tmp, an installer's temp file). */
+  const renamedFrom = (i: number, window: [number, number]) => {
+    const e = events[i]!, before = e.file_from ? pathKey(e.file_from) : undefined;
+    if (!before) return [];
+    return creates.filter(j => j !== i && actor[j] === actor[i] && events[j]!.file_path && pathKey(events[j]!.file_path!) === before &&
+      events[j]!.t !== null && events[j]!.t! >= window[0] && events[j]!.t! <= window[1]);
+  };
+
+  // Jobs the service's own log describes (BITS-Client: who asked, which file goes where).
+  interface Job { key: string; host: string; first: number | null; last: number | null; seqs: number[]; sources: Set<string>; dests: Map<string, string>; title?: string }
+  const jobs = new Map<string, Job>();
+  for (const i of requests) {
+    const e = events[i]!, b = e.broker!;
+    const key = `job:${e.host}:${b.service.toLowerCase()}:${b.job}`;
+    let job = jobs.get(key);
+    if (!job) { job = {key, host: e.host, first: e.t, last: e.t, seqs: [], sources: new Set(), dests: new Map()}; jobs.set(key, job); }
+    if (e.t !== null) { job.first = job.first === null ? e.t : Math.min(job.first, e.t); job.last = job.last === null ? e.t : Math.max(job.last, e.t); }
+    job.seqs.push(i);
+    job.title ??= b.title;
+    if (b.source) job.sources.add(b.source);
+    if (b.dest) job.dests.set(pathKey(b.dest), b.dest);
+  }
+  const jobsByDest = new Map<string, Job[]>();
+  for (const job of jobs.values()) {
+    const name = `${'BITS'} job ${job.title ?? job.key.split(':').pop()}`;
+    for (const i of job.seqs) {
+      jobNode(job.key, job.host, name, events[i]!.t, i);
+      const requester = actor[i];
+      if (requester) add('requested_job', requester, job.key, events[i]!.t, i, `${name}${events[i]!.broker?.dest ? `: ${events[i]!.broker!.source ?? '?'} → ${events[i]!.broker!.dest}` : ''}`);
+    }
+    for (const dest of job.dests.keys()) { const list = jobsByDest.get(dest); if (list) list.push(job); else jobsByDest.set(dest, [job]); }
+  }
+  for (const i of creates) {
+    const e = events[i]!;
+    if (!e.file_path || e.t === null) continue;
+    const job = jobsByDest.get(pathKey(e.file_path))?.find(j => j.host === e.host && j.first !== null && e.t! >= j.first - SKEW && e.t! <= (j.last ?? j.first) + JOB_WINDOW);
+    if (!job) continue;
+    const window: [number, number] = [job.first! - SKEW, (job.last ?? job.first!) + JOB_WINDOW];
+    for (const j of [...renamedFrom(i, window), i]) assign(j, job.key);
+    const by = actor[i];
+    if (by && !job.seqs.some(r => actor[r] === by)) add('carried_out', by, job.key, e.t, i, e.file_path);
+    // The file the job copied, when a process wrote it (a local source, not a download).
+    for (const source of job.sources) {
+      if (!/^[a-z]:\\/i.test(source)) continue;
+      const w = lastBefore(writes.get(pathKey(source)), job.first, job.key);
+      if (w) add('handed_off', w.key, job.key, job.first, w.seq, `${source} → ${e.file_path}`, w.t);
+    }
+  }
+
+  // Without the service's own log: a service process that writes into a Startup folder (or registers persistence)
+  // did it for someone. The write is its own job; processes that acted in the seconds before the service started on
+  // demand (or before it acted) are linked to it as timing only, for Jev to judge.
+  const timeline = order.filter(i => events[i]!.t !== null);
+  const times = timeline.map(i => events[i]!.t!);
+  const firstAtOrAfter = (t: number) => { let lo = 0, hi = times.length; while (lo < hi) { const m = (lo + hi) >> 1; if (times[m]! < t) lo = m + 1; else hi = m; } return lo; };
+  const ACTIONS = new Set(['process_start', 'file_create', 'registry_set', 'broker_request', 'inject', 'service_install', 'task_create']);
+  const unlogged = (i: number, path: string): string => {
+    const e = events[i]!, by = actor[i]!, service = brokerService(nodes.get(by))!;
+    const key = `job:${e.host}:${service.toLowerCase()}:${by}|${pathKey(path)}`;
+    const name = `${service} write of ${path.split('\\').pop()}`;
+    if (!nodes.has(key)) {
+      jobNode(key, e.host, name, e.t, i);
+      add('carried_out', by, key, e.t, i, path);
+      const start = nodes.get(by)!.start;
+      const onDemand = start !== null && e.t !== null && e.t - start >= 0 && e.t - start <= TIMING;
+      const anchor = onDemand ? start : e.t;
+      if (anchor !== null) {
+        for (let k = firstAtOrAfter(anchor - TIMING); k < timeline.length && times[k]! <= anchor + (onDemand ? 0 : SKEW); k++) {
+          const j = timeline[k]!, other = actor[j];
+          if (!other || other === by || brokerService(nodes.get(other)) || !ACTIONS.has(events[j]!.kind)) continue;
+          const s = ((anchor - times[k]!) / 1e6).toFixed(1);
+          add('near_in_time', other, key, e.t, j, `${s} s before ${service} ${onDemand ? 'started on demand and ' : ''}wrote ${path} (timing only: no record of who asked)`, times[k]!);
+        }
+      }
+    }
+    jobNode(key, e.host, name, e.t, i);
+    return key;
+  };
+  for (const i of creates) {
+    const e = events[i]!, by = actor[i];
+    if (jobOfWrite.has(i) || !e.file_path || !by || !STARTUP.test(e.file_path) || !brokerService(nodes.get(by))) continue;
+    const key = unlogged(i, e.file_path);
+    const window: [number, number] = [(e.t ?? 0) - JOB_WINDOW, e.t ?? 0];
+    for (const j of [...renamedFrom(i, window), i]) assign(j, key);
+  }
+  const registrant = (i: number, path: string): string => jobOfWrite.get(i) ?? (brokerService(nodes.get(actor[i]!)) ? unlogged(i, path) : actor[i]!);
+
+  // A file another process moved on: renamed (or, for a job, copied) after someone else wrote it.
+  for (const i of creates) {
+    const e = events[i]!;
+    if (!e.file_from || !actor[i]) continue;
+    // A service renaming its own temporary file for a job is part of that job; outside a job it says nothing.
+    if (!jobOfWrite.has(i) && brokerService(nodes.get(actor[i]!))) continue;
+    const by = jobOfWrite.get(i) ?? actor[i]!;
+    const w = lastBefore(writes.get(pathKey(e.file_from)), e.t, by);
+    if (w && w.key !== by && !(jobOfWrite.has(w.seq) && jobOfWrite.get(w.seq) === by)) add('handed_off', w.key, by, e.t, w.seq, `${e.file_from} → ${e.file_path}`, w.t);
+  }
+
+  // Startup-folder files are persistence: a program there runs at logon, a shortcut runs its target (named by
+  // Windows' app-compatibility inventory when it recorded the shortcut).
+  const parts = new Map<string, {lnk?: string; target?: string}>();
+  for (const i of order) {
+    const e = events[i]!, m = e.kind === 'registry_set' && e.reg?.key ? SHORTCUT.exec(e.reg.key) : null;
+    const value = e.reg?.value?.trim().replace(/^\[?'?|'?\]?$/g, '');
+    if (!m || !value) continue;
+    const id = `${e.host}|${m[1]!.toLowerCase()}`, entry = parts.get(id) ?? {};
+    if (m[2]!.toLowerCase() === 'shortcutpath') entry.lnk = value; else entry.target = value;
+    parts.set(id, entry);
+  }
+  const shortcutTarget = new Map<string, string>();
+  for (const {lnk, target} of parts.values()) if (lnk && target && /^[a-z]:\\/i.test(target)) shortcutTarget.set(pathKey(lnk), target);
+  for (const i of creates) {
+    const path = events[i]!.file_path;
+    if (!path || !STARTUP.test(path)) continue;
+    const target = /\.lnk$/i.test(path) ? shortcutTarget.get(pathKey(path)) : EXECUTABLE.test(path) ? path : undefined;
+    if (target) registrations.push({seq: i, t: events[i]!.t, path: pathKey(target), what: path});
+  }
+  for (const r of registrations) push(persisted, r.path, {t: r.t, key: registrant(r.seq, r.path), seq: r.seq});
+
+  // A registration pointing at a program something already runs (or wrote): whoever registered it, the program's
+  // process (and its writer) lead to the registrant. This is how a shortcut or task planted by another process for
+  // the incident's program joins the incident.
+  for (const [path, regs] of persisted) {
+    const runners = (startsByPath.get(path) ?? []).sort((a, b) => a.start! - b.start! || a.key.localeCompare(b.key));
+    for (const r of regs) {
+      const event = events[r.seq]!, what = registrations.find(x => x.seq === r.seq && x.path === path)?.what ?? event.file_path ?? '';
+      const detail = `${what} → ${path}`;
+      // Programs already running it when it was registered (a later start is persisted_and_ran's), and its last writer.
+      for (const n of runners.filter(n => n.key !== r.key && (r.t === null || n.start! < r.t)).slice(-10)) add('persists', n.key, r.key, r.t, r.seq, detail, n.start);
+      const w = lastBefore(writes.get(path), r.t, '');
+      if (w && w.key !== r.key) add('persists', w.key, r.key, r.t, r.seq, detail, w.t);
+    }
+  }
+  for (const n of nodes.values()) if (n.type === 'job') n.events.sort((a, b) => (events[a]!.t ?? Infinity) - (events[b]!.t ?? Infinity) || a - b);
+
   // A Run key, service or task fires at the next logon or service start: each registration is linked
   // to the next start of what it launches, not to every later start of that program.
   for (const [path, registrations] of persisted) {

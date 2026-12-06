@@ -16,6 +16,11 @@ const SCORES: [RegExp, number][] = [
   [/failed to log on/, 0.6],
   [/injection-capable access/, 0.5],
   [/named pipe/, 0.4],
+  [/asked a system service to carry out this job/, 0.9],
+  [/wrote the file this candidate then copied or renamed/, 0.85],
+  [/runs \(or wrote\) the program this candidate registered/, 0.85],
+  [/timing only/, 0.6],
+  [/shared system service process that carried out/, 0.3],
 ];
 /** Contact with an address or domain counts only when few hosts (and processes) in the whole input
  * touched it: common infrastructure is contacted from everywhere. */
@@ -115,7 +120,8 @@ function guessRole(f: FieldInfo, kind: string, typeField: string | undefined): [
 
 export const standIn = (latencyMs = 0): Transport => async body => {
   const request = JSON.parse(body) as {state: {task?: string; event_type?: string | null; kind_of_event?: string; fields?: Record<string, FieldInfo>;
-    candidates?: Record<string, {links?: {what?: string}[]; seen_with?: Record<string, number>}>}};
+    candidates?: Record<string, {links?: {what?: string}[]; seen_with?: Record<string, number>}>;
+    routes?: {what?: string}[][]; item?: {already_in_incident?: boolean}}};
   const answers: JevResponse['answers'] = {};
   if (request.state.task?.startsWith('Map the fields')) {
     // First question: the kind of event. Second: the fields, from the menu for that kind.
@@ -130,6 +136,11 @@ export const standIn = (latencyMs = 0): Transport => async body => {
         answers[label] = {type: 'choice', choice: role in menu ? role : 'other', probabilities: {[role in menu ? role : 'other']: p}};
       }
     }
+  } else if (request.state.routes) {
+    // "Is this item part of the intrusion?": a route is as strong as its weakest hop; the best route decides.
+    const hop = (what = '') => /contacted/.test(what) ? 0.6 : SCORES.find(([pattern]) => pattern.test(what))?.[1] ?? 0.5;
+    const routes = request.state.routes.map(route => Math.min(...route.map(step => hop(step.what))));
+    answers.Q = {type: 'noul', noul: Math.max(request.state.item?.already_in_incident ? 0.9 : 0.1, ...routes)};
   } else {
     for (const [label, candidate] of Object.entries(request.state.candidates ?? {})) {
       let best = 0.1;
