@@ -59,6 +59,14 @@ const F = {
   regValue: paths('registry.data.strings', 'winlog.event_data.Details', 'Details'),
   service: paths('winlog.event_data.ServiceFileName', 'ServiceFileName', 'winlog.event_data.ImagePath', 'ImagePath', 'service.executable'),
   taskContent: paths('winlog.event_data.TaskContent', 'TaskContent'),
+  fileFrom: paths('file.Ext.original.path'),
+  // BITS-Client/Operational: who asked for a job (3) and which file it moves where (16403).
+  bitsJob: paths('winlog.event_data.jobId', 'jobId'),
+  bitsTitle: paths('winlog.event_data.jobTitle', 'jobTitle'),
+  bitsRequesterPath: paths('winlog.event_data.processPath', 'processPath'),
+  bitsRequesterPid: paths('winlog.event_data.processId', 'processId'),
+  bitsRemote: paths('winlog.event_data.RemoteName', 'RemoteName'),
+  bitsLocal: paths('winlog.event_data.LocalName', 'LocalName'),
   // Logons and web requests: who, from where, how.
   account: paths('winlog.event_data.TargetUserName', 'TargetUserName', 'user.target.name', 'user.name', 'UserName', 'User', 'AccountName'),
   srcIp: paths('source.ip', 'winlog.event_data.IpAddress', 'IpAddress', 'winlog.event_data.SourceIp', 'SourceIp', 'client.ip'),
@@ -177,11 +185,14 @@ const SYSMON: Record<string, Kind> = {
 const SECURITY: Record<string, Kind> = {'4688': 'process_start', '4689': 'process_end', '4697': 'service_install', '4698': 'task_create',
   '4624': 'logon', '4625': 'logon_failed'};
 const SYSTEM: Record<string, Kind> = {'7045': 'service_install'};
+/** BITS-Client/Operational: 3 a job was created (with the requesting process), 16403 a file was added to it. */
+const BITS: Record<string, Kind> = {'3': 'broker_request', '16403': 'broker_request'};
 const INJECTION_APIS = /^(WriteProcessMemory|CreateRemoteThread\w*|NtCreateThreadEx|QueueUserAPC\w*|NtQueueApcThread\w*|SetThreadContext|Wow64SetThreadContext|NtSetContextThread|NtMapViewOfSection|MapViewOfFile\w*|VirtualAllocEx|NtWriteVirtualMemory)$/i;
 /** Elastic Defend's marks on an API call that ran code in the target. */
 const RAN_CODE = new Set(['hollow_image', 'shellcode', 'allocate_shellcode', 'execute_shellcode']);
 
 function family(origin: string): string {
+  if (/bits[-_]client/.test(origin)) return 'bits';
   if (origin.includes('sysmon')) return 'sysmon';
   if (origin.includes('security')) return 'security';
   if (/(^|[ .:])system( |$)|service control manager|system\.system/.test(origin)) return 'system';
@@ -279,8 +290,9 @@ export function normalize(record: RawRecord, file: number, seq: number, stats?: 
   if (fam === 'sysmon' && code) kind = SYSMON[code] ?? 'other';
   else if (fam === 'security' && code) kind = SECURITY[code] ?? 'other';
   else if (fam === 'system' && code) kind = SYSTEM[code] ?? 'other';
+  else if (fam === 'bits' && code) kind = BITS[code] ?? 'other';
   else if (!fam && code === '4688') kind = 'process_start';
-  if (kind === 'other' && fam !== 'sysmon' && fam !== 'security') kind = ecsKind(get);
+  if (kind === 'other' && fam !== 'sysmon' && fam !== 'security' && fam !== 'bits') kind = ecsKind(get);
   const source = code && fam ? `${fam}:${code}` : fam || (record.flat ? 'flat' : 'ecs');
   if (stats) { stats.records++; stats.bySource.set(source, (stats.bySource.get(source) ?? 0) + 1); }
   if (kind === 'other') { if (stats) stats.other++; return null; }
@@ -337,6 +349,26 @@ export function normalize(record: RawRecord, file: number, seq: number, stats?: 
       if (path) event.file_path = path;
       const sha = str(get(F.fileSha256))?.toLowerCase() ?? sha256From(get(F.hashes));
       if (sha) event.file_sha256 = sha;
+      const from = kind === 'file_create' ? str(get(F.fileFrom))?.trim() : undefined;
+      if (from && path && from.toLowerCase() !== path.toLowerCase()) event.file_from = from;
+      break;
+    }
+    case 'broker_request': {
+      // The record is the service's, but the process it names asked for the job: that process is the actor.
+      const path = str(get(F.bitsRequesterPath))?.trim(), pid = int(get(F.bitsRequesterPid));
+      const requester: ProcRef = {};
+      if (pid !== undefined && pid > 0) requester.pid = pid;
+      if (path) { requester.path = path; requester.name = basename(path); }
+      event.proc = requester;
+      const job = str(get(F.bitsJob))?.trim().replace(/^\{|\}$/g, '').toUpperCase();
+      const broker: NonNullable<Event['broker']> = {service: 'BITS'};
+      if (job) broker.job = job;
+      const title = str(get(F.bitsTitle))?.trim(), source = str(get(F.bitsRemote))?.trim(), dest = str(get(F.bitsLocal))?.trim();
+      if (title) broker.title = title;
+      if (source) broker.source = source;
+      if (dest) broker.dest = dest;
+      event.broker = broker;
+      if (!job) { if (stats) { stats.kept--; stats.other++; if (t === null) stats.untimed--; } return null; }
       break;
     }
     case 'network': case 'dns': {

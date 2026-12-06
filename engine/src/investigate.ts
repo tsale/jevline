@@ -6,6 +6,7 @@
 import type {EntityType, Event, Link, LinkType, ProcessNode} from './model.ts';
 import {isInternal} from './entities.ts';
 import type {Graph} from './links.ts';
+import {variable} from './repeats.ts';
 import {compareLinks, conclusiveInjection, describe, EXECUTABLE, injectionCapable, PERSISTENCE_KEY, UNDIRECTED} from './links.ts';
 import type {JevClient, JevResponse} from './jev.ts';
 import {sha256} from './jev.ts';
@@ -172,7 +173,8 @@ export interface Group { members: [string, Link[]][] }
 /** Nothing outside the incident ever touched this account, host, address or domain. */
 function exclusive(ctx: Context, key: string): boolean {
   const n = ctx.nodes.get(key)!;
-  return n.type !== 'process' && (ctx.graph.touching.get(key) ?? []).every(l => ctx.since.has(l.from === key ? l.to : l.from));
+  // A job a service did is an action, like a process, not infrastructure: it never takes the lower threshold.
+  return n.type !== 'process' && n.type !== 'job' && (ctx.graph.touching.get(key) ?? []).every(l => ctx.since.has(l.from === key ? l.to : l.from));
 }
 
 /** The incident's own program started again by its own persistence: a member wrote the file this process
@@ -192,7 +194,9 @@ function group(ctx: Context, pending: [string, Link[]][], enabled: boolean): Gro
   if (!enabled) return pending.map(member => ({members: [member]}));
   const groups = new Map<string, Group>();
   for (const [key, links] of pending) {
-    const {pid: _pid, started: _started, ended: _ended, first_seen: _first, last_seen: _last, ...what} = summary(ctx, key) as Record<string, unknown>;
+    const {pid: _pid, started: _started, ended: _ended, first_seen: _first, last_seen: _last, events: _events, ...what} = summary(ctx, key) as Record<string, unknown>;
+    // Jobs a service repeats (an updater's downloads) differ only in generated names: one question for them.
+    if (Array.isArray(what.did)) what.did = (what.did as string[]).map(variable);
     const {since: _since, ...did} = activity(ctx, key, firstLink(links));
     const id = JSON.stringify([what, links.map(l => [l.type, sameAs(ctx, l.from === key ? l.to : l.from), l.detail]), did]);
     const g = groups.get(id);
@@ -293,8 +297,9 @@ function activity(ctx: Context, key: string, from: number | null): Activity | En
 
 // ---- Entities other than processes -------------------------------------------------------------
 
-const TYPE_NAME: Record<EntityType, string> = {process: 'process', host: 'host', user: 'account', ip: 'IP address', domain: 'domain'};
-const PLURAL: Record<EntityType, string> = {process: 'processes', host: 'hosts', user: 'accounts', ip: 'addresses', domain: 'domains'};
+const TYPE_NAME: Record<EntityType, string> = {process: 'process', host: 'host', user: 'account', ip: 'IP address', domain: 'domain',
+  job: 'job a system service carried out for a process'};
+const PLURAL: Record<EntityType, string> = {process: 'processes', host: 'hosts', user: 'accounts', ip: 'addresses', domain: 'domains', job: 'jobs'};
 
 /** How a link reads from one of its ends ("contacted by", "logged on to"...). */
 const RELATION: Partial<Record<LinkType, [string, string]>> = {  // [as the link's source, as its target]
@@ -305,6 +310,11 @@ const RELATION: Partial<Record<LinkType, [string, string]>> = {  // [as the link
   failed_logon: ['failed to log on as', 'failed logons from'],
   requested: ['sent web requests to', 'web requests from'],
   pipe: ['shares a named pipe with', 'shares a named pipe with'],
+  requested_job: ['requested', 'requested by'],
+  carried_out: ['carried out', 'carried out by'],
+  handed_off: ['wrote a file moved on by', 'moved on a file written by'],
+  persists: ['runs a program registered by', 'registered a program run by'],
+  near_in_time: ['acted seconds before', 'followed, seconds later (timing only), activity by'],
 };
 
 interface EntityActivity { since?: string | null; [relation: string]: unknown }
@@ -360,7 +370,24 @@ function entitySummary(ctx: Context, n: ProcessNode) {
 /** Any candidate as Jev sees it. */
 function summary(ctx: Context, key: string) {
   const n = ctx.nodes.get(key)!;
-  return n.type === 'process' ? {type: 'process', ...processSummary(ctx, key)} : entitySummary(ctx, n);
+  if (n.type === 'process') return {type: 'process', ...processSummary(ctx, key)};
+  return n.type === 'job' ? {...entitySummary(ctx, n), did: jobActions(ctx, n)} : entitySummary(ctx, n);
+}
+
+/** What a job a system service carried out did: the request its log records and the files it wrote. */
+function jobActions(ctx: Context, n: ProcessNode): string[] {
+  const out: string[] = [];
+  const note = (s: string) => { if (out.length < 8 && !out.includes(s)) out.push(s); };
+  for (const i of n.events) {
+    const e = ctx.events[i]!;
+    if (e.kind === 'broker_request' && e.broker) {
+      const b = e.broker;
+      note(`${b.service} job${b.title ? ` "${b.title}"` : ''} requested by ${e.proc.path ?? e.proc.name ?? 'a process'}${e.proc.pid !== undefined ? ` (${e.proc.pid})` : ''}` +
+        `${b.dest ? `: copy ${b.source ?? '?'} to ${b.dest}` : ''}`);
+    } else if (e.kind === 'file_create' && e.file_path) note(`wrote ${e.file_path}${e.file_from ? ` (renamed from ${e.file_from})` : ''}`);
+    else if (e.kind === 'registry_set' && e.reg?.key) note(`set ${e.reg.key} = ${clip(e.reg.value, 160) ?? ''}`);
+  }
+  return out;
 }
 
 function processSummary(ctx: Context, key: string) {
@@ -385,6 +412,14 @@ function linkText(type: LinkType, candidateIsTarget: boolean): string {
     case 'dropped_and_loaded': return 'wrote a DLL this process loaded';
     case 'pipe': return 'shares a named pipe with this candidate';
     case 'persisted_and_ran': return 'registered persistence that later started this process';
+    case 'requested_job': return candidateIsTarget ? 'asked a system service to carry out this job' : 'is a job this process asked a system service to carry out';
+    case 'carried_out': return candidateIsTarget ? 'is the shared system service process that carried out this job' : 'is a job this system service process carried out';
+    case 'handed_off': return candidateIsTarget ? 'wrote the file this candidate then copied or renamed' : 'copied or renamed a file this candidate wrote';
+    case 'persists': return candidateIsTarget ? 'runs (or wrote) the program this candidate registered to start automatically'
+      : 'registered this candidate\'s program to start automatically';
+    case 'near_in_time': return candidateIsTarget
+      ? 'acted seconds before a system service started (or acted) to do this job; nothing records who asked for it (timing only)'
+      : 'is a job a system service did seconds after this candidate acted; nothing records who asked for it (timing only)';
     case 'contacted': return candidateIsTarget ? 'contacted this candidate' : 'was contacted by this candidate';
     case 'logged_on': return candidateIsTarget ? 'logged on to this candidate' : 'is a host this account logged on to';
     case 'logon_from': return candidateIsTarget ? 'logged on to this candidate' : 'received a logon from this candidate';
@@ -399,7 +434,7 @@ function linkText(type: LinkType, candidateIsTarget: boolean): string {
 // changed between identical requests in the live batching check.
 const question = (label: string) => ({
   [label]: {type: 'noul', instructions: `Is candidate ${label} part of the same incident as the seed, with the attacker's activity continuing through it?`,
-    criteria: {true: 'Same incident: the links and activity show the attacker\'s activity continuing through this candidate (a process, account, host, address or domain)',
+    criteria: {true: 'Same incident: the links and activity show the attacker\'s activity continuing through this candidate (a process, account, host, address, domain, or a job a system service carried out)',
       false: 'Independent, benign or common activity (such as widely used infrastructure), or not enough evidence to link it'}},
 });
 
@@ -441,4 +476,130 @@ function request(ctx: Context, batch: Group[], incident: string[], options: Inve
   };
   const questions = Object.assign({}, ...labels.map(question));
   return {body: JSON.stringify({model: options.model, state, questions}), labels};
+}
+
+// ---- Direct adjudication: "Is this part of the intrusion?" ----------------------------------------
+
+export interface PathStep { from: string; what: string; to: string; at: string | null; detail?: string }
+export interface Determination {
+  item: string;
+  /** The node the item resolved to (a process, job or other entity), when it resolved to one. */
+  node?: string;
+  name?: string;
+  member: boolean;
+  determination: 'part_of_intrusion' | 'not_part' | 'undetermined';
+  probability?: number;
+  threshold: number;
+  /** Up to three shortest routes from the incident to the item, each hop with the evidence that makes it. */
+  paths: PathStep[][];
+  reason?: string;
+  request?: string;
+}
+
+const MAX_DEPTH = 4;
+
+const intrusionQuestion = {
+  Q: {type: 'noul', instructions: 'Is this item part of the intrusion?',
+    criteria: {true: 'Part of the intrusion: attacker activity, or a direct effect of it, carried to this item through the routes shown',
+      false: 'Not part of the intrusion: independent, benign, operator or routine system activity, or not enough evidence to tie it to the attacker'}},
+};
+
+/**
+ * For each item (one or more nodes it resolved to), find how the incident reaches it (lineage, injection, a job a
+ * service did for an incident process, a file handed on, a program registered to start, or timing only) and ask
+ * Jev the single question "Is this item part of the intrusion?". Items nothing in the incident reaches are
+ * undetermined without a question.
+ */
+export async function adjudicate(events: Event[], nodes: Map<string, ProcessNode>, graph: Graph, seedKey: string, investigation: Investigation,
+  items: {item: string; keys: string[]}[], client: JevClient, options: InvestigateOptions): Promise<Determination[]> {
+  const seed = nodes.get(seedKey)!, origin = seed.start ?? seed.firstSeen;
+  const members = new Set(investigation.incident), since = investigation.since;
+  const joined = new Map<string, Link[]>();
+  for (const d of investigation.decisions.values()) if (d.related && members.has(d.key)) joined.set(d.key, d.links);
+  const ctx: Context = {events, nodes, graph, seed, since, activity: new Map(), joined, confirmed: new Set(options.confirmed ?? [])};
+  const afterJoining = (member: string, link: Link) => {
+    const at = since.get(member) ?? null;
+    const act = UNDIRECTED.has(link.type) ? link.last : link.from === member ? link.act : link.t;
+    return at === null || act === null || act >= at - SKEW;
+  };
+  // Breadth-first from every member at once, through non-members, over the links the investigation follows.
+  const prev = new Map<string, {node: string; link: Link} | null>(), depth = new Map<string, number>();
+  let frontier = [...members];
+  for (const m of members) { prev.set(m, null); depth.set(m, 0); }
+  for (let d = 1; d <= MAX_DEPTH && frontier.length; d++) {
+    const next: string[] = [];
+    for (const x of frontier) {
+      for (const link of graph.touching.get(x) ?? []) {
+        const other = link.from === x ? link.to : link.from;
+        if (prev.has(other) || (link.to !== other && !UNDIRECTED.has(link.type)) || (members.has(x) && !afterJoining(x, link))) continue;
+        prev.set(other, {node: x, link}); depth.set(other, d); next.push(other);
+      }
+    }
+    frontier = next;
+  }
+  // Links into each node (graph.touching indexes directed links only by where they leave from).
+  const incoming = new Map<string, Link[]>();
+  for (const link of graph.links) for (const end of UNDIRECTED.has(link.type) ? [link.to, link.from] : [link.to]) {
+    const list = incoming.get(end); if (list) list.push(link); else incoming.set(end, [link]);
+  }
+  const labels = new Map<string, string>([[seedKey, 'seed']]);
+  const label = (key: string, item: string) => {
+    if (key === item) return 'item';
+    let l = labels.get(key);
+    if (!l) { l = members.has(key) ? `I${[...labels.values()].filter(v => v.startsWith('I')).length + 1}` : `N${[...labels.values()].filter(v => v.startsWith('N')).length + 1}`; labels.set(key, l); }
+    return l;
+  };
+  const step = (link: Link, from: string, to: string, item: string): PathStep => compact({from: label(from, item), to: label(to, item),
+    what: linkText(link.type, link.to === to), at: relative(link.t, origin), detail: clip(link.detail, 200)}) as PathStep;
+  const route = (end: string, last: {node: string; link: Link}, item: string): PathStep[] => {
+    const steps = [step(last.link, last.node, end, item)];
+    for (let at = last.node, p = prev.get(at); p; at = p.node, p = prev.get(at)) steps.unshift(step(p.link, p.node, at, item));
+    return steps;
+  };
+  const out: Determination[] = [];
+  for (const {item, keys} of items) {
+    labels.clear(); labels.set(seedKey, 'seed');
+    const key = [...keys].sort((a, b) => (depth.get(a) ?? Infinity) - (depth.get(b) ?? Infinity) || a.localeCompare(b))[0];
+    const n = key ? nodes.get(key) : undefined;
+    const threshold = key ? thresholdFor(ctx, key, options) : options.threshold;
+    if (!key || !n) { out.push({item, member: false, determination: 'undetermined', threshold, paths: [], reason: 'the item matches nothing in the input'}); continue; }
+    const member = members.has(key);
+    const paths: PathStep[][] = [];
+    if (member) {
+      for (const l of (joined.get(key) ?? []).slice(0, 3)) { const other: string = l.from === key ? l.to : l.from, before = prev.get(other); paths.push([...(before ? route(other, before, key) : []), step(l, other, key, key)]); }
+    } else if (prev.has(key)) {
+      // Each distinct last hop into the item from a reached node, shortest first.
+      const lasts: {node: string; link: Link}[] = [];
+      for (const link of incoming.get(key) ?? []) {
+        const other: string = link.from === key ? link.to : link.from;
+        if (!prev.has(other) || other === key || (link.to !== key && !UNDIRECTED.has(link.type))) continue;
+        if (members.has(other) && !afterJoining(other, link)) continue;
+        if ((depth.get(other) ?? Infinity) >= (depth.get(key) ?? 0)) continue;
+        lasts.push({node: other, link});
+      }
+      lasts.sort((a, b) => (depth.get(a.node)! - depth.get(b.node)!) || compareLinks(nodes)(a.link, b.link));
+      for (const last of lasts.slice(0, 3)) paths.push(route(key, last, key));
+    }
+    if (!member && !paths.length) {
+      out.push({item, node: key, name: n.name, member, determination: 'undetermined', threshold, paths, reason: 'nothing in the incident links to it'});
+      continue;
+    }
+    const involved = [...labels.entries()].filter(([k]) => k !== key);
+    const state = {
+      analyst_context: options.description,
+      seed: {...summary(ctx, seedKey), activity: compact(activity(ctx, seedKey, null))},
+      incident: Object.fromEntries(involved.filter(([k]) => members.has(k) && k !== seedKey).map(([k, l]) =>
+        [l, compact({...summary(ctx, k), joined_incident: relative(since.get(k) ?? null, origin), joined_via: joinedVia(ctx, k)})])),
+      in_between: Object.fromEntries(involved.filter(([k]) => !members.has(k)).map(([k, l]) => [l, summary(ctx, k)])),
+      item: {...summary(ctx, key), activity: compact(activity(ctx, key, null)), ...(member ? {already_in_incident: true} : {})},
+      routes: paths,
+    };
+    const body = JSON.stringify({model: options.model, state, questions: intrusionQuestion});
+    const response = await client.ask(body, 1);
+    const probability = readAnswer(response, 'Q'), margin = options.margin ?? 0.05;
+    const determination = Math.abs(probability - threshold) < margin ? 'undetermined' : probability >= threshold ? 'part_of_intrusion' : 'not_part';
+    out.push({item, node: key, name: n.name, member, determination, probability, threshold, paths,
+      ...(determination === 'undetermined' ? {reason: `within ±${margin} of the ${threshold} threshold`} : {}), request: sha256(body)});
+  }
+  return out;
 }

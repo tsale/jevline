@@ -5,8 +5,8 @@ import type {EntityType, Event, LinkType, ProcessNode} from './model.ts';
 import type {Format} from './read.ts';
 import {canonicalHost, canonicalUser, guid, type NormalizeStats} from './normalize.ts';
 import {resolveProcesses, timeOrder} from './identity.ts';
-import {buildLinks, injectionCapable, type Graph} from './links.ts';
-import {investigate, relative, SKEW, type Decision, type InvestigateOptions, type Investigation} from './investigate.ts';
+import {buildLinks, injectionCapable, pathKey, type Graph} from './links.ts';
+import {adjudicate, investigate, relative, SKEW, type Decision, type Determination, type InvestigateOptions, type Investigation} from './investigate.ts';
 import type {JevClient} from './jev.ts';
 import type {Mapping, Profiles} from './schema.ts';
 import {identicalMembers, interval, runs, sameDetail} from './repeats.ts';
@@ -40,7 +40,8 @@ export type Learner = (profiles: Profiles) => Promise<Map<string, Mapping>>;
 /** What makes two records the same event, whichever export they came from. */
 const identity = (e: Event): string => JSON.stringify([e.t, e.host, e.kind, e.proc.guid ?? e.proc.pid ?? e.proc.path?.toLowerCase(),
   e.target?.guid ?? e.target?.pid, e.parent?.guid ?? e.parent?.pid, e.file_path?.toLowerCase(), e.access, e.net?.ip, e.net?.port,
-  e.net?.domain, e.reg?.key, e.reg?.value, e.pipe, e.launches, e.account, e.src?.ip, e.src?.port, e.http?.url, e.logon_type]);
+  e.net?.domain, e.reg?.key, e.reg?.value, e.pipe, e.launches, e.account, e.src?.ip, e.src?.port, e.http?.url, e.logon_type,
+  e.file_from?.toLowerCase(), e.broker?.job, e.broker?.dest?.toLowerCase()]);
 
 const ms = (since: number) => Math.round((performance.now() - since) * 10) / 10;
 
@@ -248,7 +249,9 @@ function detail(e: Event): string | undefined {
     case 'inject': case 'process_access': return [e.target?.name ?? e.target?.path, e.api, e.access !== undefined ? `0x${e.access.toString(16)}` : undefined,
       e.target_suspended ? '(created suspended)' : undefined, e.behaviors?.length ? `(${e.behaviors.join(', ')})` : undefined].filter(Boolean).join(' ');
     case 'tamper': return e.tampering;
-    case 'file_create': case 'file_delete': case 'file_time': case 'image_load': return e.file_path;
+    case 'file_create': return e.file_from ? `${e.file_path} (renamed from ${e.file_from})` : e.file_path;
+    case 'file_delete': case 'file_time': case 'image_load': return e.file_path;
+    case 'broker_request': return e.broker && `${e.broker.service} job${e.broker.title ? ` ${e.broker.title}` : ''}${e.broker.dest ? `: ${e.broker.source ?? '?'} → ${e.broker.dest}` : ''}`;
     case 'network': return `${e.src?.ip && !e.proc.pid && !e.proc.guid ? `${e.src.ip} → ` : ''}${[e.net?.domain ?? e.net?.ip, e.net?.port].filter(x => x !== undefined).join(':')}`;
     case 'dns': return e.net?.domain;
     case 'registry_set': return e.reg?.key && `${e.reg.key} = ${e.reg.value ?? ''}`;
@@ -410,4 +413,33 @@ export async function analyze(loaded: Loaded, seedKey: string, client: JevClient
     ...(options.context ? {context: contextEvents(loaded, investigation)} : {}),
   };
   return {report, investigation};
+}
+
+/**
+ * What an item to adjudicate is in the graph: "file:<path>" is whatever wrote that file (the job a service did, or the
+ * process); an event ID is the job that event belongs to, or its process (or the entity it is about); anything else
+ * is read as a seed selector (name:, guid:, ip:, domain:, user:, host:).
+ */
+export function resolveItem(loaded: Loaded, selector: string): string[] {
+  const jobOf = new Map<number, string>();
+  for (const n of loaded.nodes.values()) if (n.type === 'job') for (const i of n.events) jobOf.set(i, n.key);
+  const owner = (i: number): string | undefined => jobOf.get(i) ?? (loaded.actor[i] || undefined);
+  if (/^file:/i.test(selector)) {
+    const path = pathKey(selector.slice(5));
+    const keys = loaded.events.filter(e => e.kind === 'file_create' && e.file_path && pathKey(e.file_path) === path).map(e => owner(e.seq));
+    return [...new Set(keys.filter((k): k is string => !!k))];
+  }
+  const byId = loaded.events.filter(e => e.id === selector);
+  if (byId.length) {
+    const keys = byId.map(e => owner(e.seq) ?? [...loaded.nodes.values()].find(n => n.type !== 'process' && n.events.includes(e.seq))?.key);
+    return [...new Set(keys.filter((k): k is string => !!k))];
+  }
+  try { return [findSeed(loaded, selector).key]; } catch { return []; }
+}
+
+/** Adjudicate each item against a finished investigation (see adjudicate in investigate.ts). */
+export function adjudicateItems(loaded: Loaded, seedKey: string, investigation: Investigation, selectors: string[], client: JevClient,
+  options: InvestigateOptions): Promise<Determination[]> {
+  return adjudicate(loaded.events, loaded.nodes, loaded.graph, seedKey, investigation,
+    selectors.map(item => ({item, keys: resolveItem(loaded, item)})), client, options);
 }
