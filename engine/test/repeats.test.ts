@@ -51,6 +51,7 @@ test('numbers and generated tokens are not a change, except in the names of exec
   assert.equal(sameDetail('process_start', 'SyncHost.exe --watchdog 2640'), sameDetail('process_start', 'SyncHost.exe --watchdog 10788'));
   assert.equal(variable('route print -4'), 'route print -#', 'outside a command line it is still a number');
   assert.equal(variable('ping -n 3 /4', true), 'ping -n # /4');
+  assert.notEqual(sameDetail('file_open', 'C:\\u\\Chrome\\User Data\\Profile 1\\Login Data'), sameDetail('file_open', 'C:\\u\\Chrome\\User Data\\Profile 2\\Login Data'));
   const cache = (name: string) => sameDetail('file_create', `C:\\Temp\\Cache_Data\\${name}`);
   assert.equal(cache('f_00a1b2'), cache('f_00a1c9'));
   const drop = (name: string) => sameDetail('file_create', `C:\\Temp\\${name}`);
