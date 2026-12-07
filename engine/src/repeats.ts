@@ -14,16 +14,21 @@ import {EXECUTABLE} from './links.ts';
 export const QUIET = 3600 * 1e6;
 
 /** Text with its changing parts as '#': numbers, and tokens with digits in them that look generated
- * (OB9B3JUD4C, f_00a1b2, $8D0572). Words stay as they are. */
-export const variable = (text: string): string =>
-  text.replace(/[A-Za-z0-9]+/g, t => /\d/.test(t) && (t.length >= 4 || /^\d+$/.test(t)) ? '#' : t);
+ * (OB9B3JUD4C, f_00a1b2, $8D0572). Words stay as they are. In a `command` line a short number that is
+ * itself a switch (route print -4 and -6, /1) chooses what the command does, so it stays too. */
+export const variable = (text: string, command = false): string =>
+  text.replace(/[A-Za-z0-9]+/g, (t: string, at: number) => /\d/.test(t) && (t.length >= 4 || /^\d+$/.test(t))
+    && !(command && SWITCH.test(t) && /(?:^|\s)[-/]$/.test(text.slice(Math.max(0, at - 2), at))) ? '#' : t);
+const SWITCH = /^\d{1,2}$/;
 
 /** What two events' details must share to be the same activity: a command line, a registry key path or
  * the name of a file that is not an executable, apart from their changing parts; registry values and
  * anything else exactly. */
 export function sameDetail(kind: string, detail: string | undefined): string | undefined {
   if (detail === undefined) return undefined;
-  if (kind === 'process_start') return variable(detail);
+  if (kind === 'process_start') return variable(detail, true);
+  // Which store was read matters (Profile 1 or Profile 2 Login Data): opens fold only when identical.
+  if (kind === 'file_open') return detail;
   if ((kind === 'file_create' || kind === 'file_delete' || kind === 'file_time') && !EXECUTABLE.test(detail)) return variable(detail);
   if (kind === 'registry_set') { const at = detail.indexOf(' = '); return at < 0 ? variable(detail) : variable(detail.slice(0, at)) + detail.slice(at); }
   return detail;
@@ -49,7 +54,7 @@ export function identicalMembers(order: string[], nodes: Map<string, ProcessNode
       if (n.type !== 'process' || keep.has(key)) { next.set(key, key); continue; }
       const via = [...new Set((linksOf(key) ?? []).map(l => `${l.type}>${as(l.from === key ? l.to : l.from)}`))].sort();
       const path = (n.path ?? n.name ?? '').toLowerCase(), cut = path.search(/[^\\/]*$/);
-      const id = JSON.stringify([n.host, variable(path.slice(0, cut)), path.slice(cut), n.cmd && variable(n.cmd), n.user, n.sha256, as(n.parent), via]);
+      const id = JSON.stringify([n.host, variable(path.slice(0, cut)), path.slice(cut), n.cmd && variable(n.cmd, true), n.user, n.sha256, as(n.parent), via]);
       const earlier = first.get(id);
       if (earlier === undefined) first.set(id, key);
       next.set(key, earlier ?? key);

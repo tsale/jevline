@@ -88,6 +88,16 @@ test('EDR and generic ECS: categories, types and injection APIs', () => {
   assert.equal(events(JSON.stringify({'@timestamp': '2026-09-21T17:21:27Z', event: {code: '400', category: ['process'], type: ['start'], dataset: 'windows.powershell'}})).length, 0);
 });
 
+test('Elastic Defend file opens (credential stores) are kept as file_open, a failed one marked', () => {
+  const path = 'C:\\Users\\u\\AppData\\Local\\Microsoft\\Edge\\User Data\\Default\\Login Data';
+  const open = (outcome: string) => one({'@timestamp': '2026-12-07T18:44:12Z', host: {name: 'h'}, data_stream: {dataset: 'endpoint.events.file'},
+    event: {category: ['file'], type: ['access'], action: ['open'], outcome, dataset: 'endpoint.events.file'},
+    process: {entity_id: 'abc', pid: 5, name: 'SyncHost.exe'}, file: {path}});
+  const ok = open('success'), failed = open('failure');
+  assert.deepEqual([ok.kind, ok.file_path, ok.failed, ok.proc.guid], ['file_open', path, undefined, 'abc']);
+  assert.deepEqual([failed.kind, failed.failed], ['file_open', true]);
+});
+
 test('processes: a 4688 twin joins its Sysmon start, PID reuse makes separate processes, PIDs resolve by time', () => {
   const lines = [
     {'@timestamp': '2026-09-21T10:00:00Z', host: {name: 'h'}, event: {code: '4688', dataset: 'system.security'}, process: {pid: 100, executable: 'C:\\a\\old.exe'}},

@@ -46,6 +46,12 @@ test('numbers and generated tokens are not a change, except in the names of exec
   assert.equal(variable('C:\\Users\\HELENA~1.CAR\\AppData\\Local\\Temp\\is-OB9B3JUD4C.tmp\\spoolsv.tmp /SL5="$8D0572,3755066"'),
     'C:\\Users\\HELENA~#.CAR\\AppData\\Local\\Temp\\is-#.tmp\\spoolsv.tmp /SL5="$#,#"');
   assert.equal(variable('C:\\Program Files (x86)\\Microsoft\\Edge'), 'C:\\Program Files (x86)\\Microsoft\\Edge', 'words stay');
+  // A short switch picks what a command does: route print -4 and -6 are two commands, a PID is not a change.
+  assert.notEqual(sameDetail('process_start', 'cmd.exe /c route print -4'), sameDetail('process_start', 'cmd.exe /c route print -6'));
+  assert.equal(sameDetail('process_start', 'SyncHost.exe --watchdog 2640'), sameDetail('process_start', 'SyncHost.exe --watchdog 10788'));
+  assert.equal(variable('route print -4'), 'route print -#', 'outside a command line it is still a number');
+  assert.equal(variable('ping -n 3 /4', true), 'ping -n # /4');
+  assert.notEqual(sameDetail('file_open', 'C:\\u\\Chrome\\User Data\\Profile 1\\Login Data'), sameDetail('file_open', 'C:\\u\\Chrome\\User Data\\Profile 2\\Login Data'));
   const cache = (name: string) => sameDetail('file_create', `C:\\Temp\\Cache_Data\\${name}`);
   assert.equal(cache('f_00a1b2'), cache('f_00a1c9'));
   const drop = (name: string) => sameDetail('file_create', `C:\\Temp\\${name}`);
