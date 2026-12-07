@@ -196,7 +196,7 @@ function group(ctx: Context, pending: [string, Link[]][], enabled: boolean): Gro
   for (const [key, links] of pending) {
     const {pid: _pid, started: _started, ended: _ended, first_seen: _first, last_seen: _last, events: _events, ...what} = summary(ctx, key) as Record<string, unknown>;
     // Jobs a service repeats (an updater's downloads) differ only in generated names: one question for them.
-    if (Array.isArray(what.did)) what.did = (what.did as string[]).map(variable);
+    if (Array.isArray(what.did)) what.did = (what.did as string[]).map(text => variable(text));
     const {since: _since, ...did} = activity(ctx, key, firstLink(links));
     const id = JSON.stringify([what, links.map(l => [l.type, sameAs(ctx, l.from === key ? l.to : l.from), l.detail]), did]);
     const g = groups.get(id);

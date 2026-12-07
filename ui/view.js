@@ -23,7 +23,7 @@
   }
 
   const KIND = {process_start: 'Process start', process_end: 'Process end', inject: 'Process injection', process_access: 'Process access',
-    file_create: 'File write', file_delete: 'File delete', file_time: 'File time changed', image_load: 'Module load', network: 'Network', dns: 'DNS lookup',
+    file_create: 'File write', file_open: 'File open', file_delete: 'File delete', file_time: 'File time changed', image_load: 'Module load', network: 'Network', dns: 'DNS lookup',
     registry_set: 'Registry', pipe_create: 'Named pipe', pipe_connect: 'Named pipe', service_install: 'Service install',
     task_create: 'Scheduled task', logon: 'Logon', logon_failed: 'Failed logon', http_request: 'Web request'};
   const kindLabel = kind => KIND[kind] || kind;
@@ -45,6 +45,7 @@
     const detail = row.detail || '';
     switch (row.kind) {
       case 'file_create': case 'file_delete': case 'file_time': case 'image_load': return [detail, 'file-path', 'Host Artifacts'];
+      case 'file_open': return [(detail || '').replace(/ \(failed\)$/, ''), 'file-path', 'Host Artifacts'];
       case 'registry_set': return [detail.split(' = ')[0], 'registry-key', 'Host Artifacts'];
       case 'dns': return [detail, 'domain', 'Domain Names'];
       case 'network': {

@@ -251,6 +251,7 @@ function detail(e: Event): string | undefined {
     case 'tamper': return e.tampering;
     case 'file_create': return e.file_from ? `${e.file_path} (renamed from ${e.file_from})` : e.file_path;
     case 'file_delete': case 'file_time': case 'image_load': return e.file_path;
+    case 'file_open': return e.file_path && (e.failed ? `${e.file_path} (failed)` : e.file_path);
     case 'broker_request': return e.broker && `${e.broker.service} job${e.broker.title ? ` ${e.broker.title}` : ''}${e.broker.dest ? `: ${e.broker.source ?? '?'} → ${e.broker.dest}` : ''}`;
     case 'network': return `${e.src?.ip && !e.proc.pid && !e.proc.guid ? `${e.src.ip} → ` : ''}${[e.net?.domain ?? e.net?.ip, e.net?.port].filter(x => x !== undefined).join(':')}`;
     case 'dns': return e.net?.domain;

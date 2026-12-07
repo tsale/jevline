@@ -215,6 +215,9 @@ function ecsKind(get: Get): Kind {
   if (has(categories, 'file')) {
     if (has(types, 'creation') || has(types, 'change')) return 'file_create';
     if (has(types, 'deletion')) return 'file_delete';
+    // Elastic Defend records an open only for sensitive files (browser and application credential stores):
+    // reading one is credential access even when nothing is written.
+    if (has(types, 'access') || action === 'open') return 'file_open';
   }
   if (has(categories, 'authentication')) {
     const outcome = (str(get(F.outcome)) ?? '').toLowerCase();
@@ -344,13 +347,14 @@ export function normalize(record: RawRecord, file: number, seq: number, stats?: 
       if (what) event.tampering = what;
       break;
     }
-    case 'file_create': case 'file_delete': case 'file_time': case 'image_load': {
+    case 'file_create': case 'file_delete': case 'file_time': case 'image_load': case 'file_open': {
       const path = str(get(F.filePath))?.trim();
       if (path) event.file_path = path;
       const sha = str(get(F.fileSha256))?.toLowerCase() ?? sha256From(get(F.hashes));
       if (sha) event.file_sha256 = sha;
       const from = kind === 'file_create' ? str(get(F.fileFrom))?.trim() : undefined;
       if (from && path && from.toLowerCase() !== path.toLowerCase()) event.file_from = from;
+      if (kind === 'file_open' && (str(get(F.outcome)) ?? '').toLowerCase() === 'failure') event.failed = true;
       break;
     }
     case 'broker_request': {

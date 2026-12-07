@@ -9,6 +9,7 @@ export type Kind =
   | 'process_access'  // A opened a handle to B (Sysmon 10); `access` has the mask
   | 'tamper'          // A's image was replaced or locked in memory after it started (Sysmon 25: hollowing, herpaderping)
   | 'file_create' | 'file_delete' | 'file_time' | 'image_load'
+  | 'file_open'       // A opened a file without writing it (Elastic Defend logs these for credential stores and other sensitive files)
   | 'network' | 'dns'
   | 'registry_set'
   | 'pipe_create' | 'pipe_connect'
@@ -76,6 +77,8 @@ export interface Event {
   dns_answer?: true;
   reg?: {key?: string; value?: string};
   pipe?: string;
+  /** file_open: the open failed (the file was missing or access was refused). */
+  failed?: true;
   /** file_create: the path the file had before this rename (Elastic Defend's file.Ext.original.path). */
   file_from?: string;
   /** broker_request: what the process asked the service to do. `job` identifies the request across its
