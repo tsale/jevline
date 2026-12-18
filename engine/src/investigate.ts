@@ -511,7 +511,10 @@ function request(ctx: Context, batch: Group[], incident: string[], options: Inve
       const all = runs.get(k)!;
       const repeats = all.length > 1 ? compact({occurrences: all.length, first_started: relative(ctx.nodes.get(all[0]!)!.start, origin),
         last_started: relative(ctx.nodes.get(all.at(-1)!)!.start, origin)}) : {};
-      return [label.get(k)!, compact({...summary(ctx, k), ...repeats, joined_incident: relative(ctx.since.get(k) ?? null, origin), joined_via: joinedVia(ctx, k)})];
+      // The earliest run to start need not be the first to join: the member joined when any of its runs did.
+      const joins = all.map(r => ctx.since.get(r) ?? null).filter((t): t is number => t !== null);
+      return [label.get(k)!, compact({...summary(ctx, k), ...repeats, joined_incident: relative(joins.length ? Math.min(...joins) : null, origin),
+        joined_via: joinedVia(ctx, k)})];
     })),
     candidates,
   };
