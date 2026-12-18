@@ -474,13 +474,14 @@ function request(ctx: Context, batch: Group[], incident: string[], options: Inve
   // The same process again (a scheduled task's every run) is one member, as in the report: each repeat would
   // otherwise be its own entry, and a recurring task grows the request past the model's limit within a day.
   // Identity is judged across the whole incident, so a fresh launcher per run still makes its children identical;
-  // each entry counts only the runs this question involves, and shows the earliest of them. Only a one-candidate
+  // each entry counts only the runs this question involves, and shows the earliest of them. Identity here is strict
+  // (the exact command, a known executable): the model reads each command, and differing ones must each reach it. Only a one-candidate
   // question folds (the default): with several, different runs' children would seem to share one parent run.
   const at = (k: string) => { const n = ctx.nodes.get(k)!; return n.start ?? n.firstSeen ?? Infinity; };
   const byStart = (a: string, b: string) => at(a) - at(b);
   if (batch.length === 1 && ctx.identical?.size !== incident.length)
     ctx.identical = {size: incident.length, same: identicalMembers([...incident].sort(byStart), ctx.nodes, k => ctx.joined.get(k),
-      new Set([ctx.seed.key, ...ctx.confirmed]))};
+      new Set([ctx.seed.key, ...ctx.confirmed]), true)};
   const same = batch.length === 1 ? ctx.identical!.same : new Map<string, string>();
   // Runs fold only when they reach the candidate the same way: one that wrote a file and one that started it stay apart.
   const reachOf = new Map<string, string[]>();
@@ -494,9 +495,7 @@ function request(ctx: Context, batch: Group[], incident: string[], options: Inve
   const reach = (k: string) => (reachOf.get(k) ?? []).sort().join();
   const groups = new Map<string, string[]>();
   for (const k of [...involved].sort(byStart)) {
-    // Stricter than the report: the exact command line, and a process with no known executable stays its own entry.
-    const n = ctx.nodes.get(k)!, image = n.path || n.name;
-    const group = JSON.stringify(image ? [same.get(k) ?? k, batch.length === 1 ? reach(k) : '', n.cmd ?? null, image] : [k]), all = groups.get(group);
+    const group = JSON.stringify([same.get(k) ?? k, batch.length === 1 ? reach(k) : '']), all = groups.get(group);
     if (all) all.push(k); else groups.set(group, [k]);
   }
   const runs = new Map([...groups.values()].map(all => [all[0]!, all]));
@@ -524,10 +523,10 @@ function request(ctx: Context, batch: Group[], incident: string[], options: Inve
       const all = runs.get(k)!;
       const repeats = all.length > 1 ? compact({occurrences: all.length, first_started: relative(ctx.nodes.get(all[0]!)!.start, origin),
         last_started: relative(ctx.nodes.get(all.at(-1)!)!.start, origin)}) : {};
-      // The earliest run to start need not be the first to join: the member joined when any of its runs did.
-      const joins = all.map(r => ctx.since.get(r) ?? null).filter((t): t is number => t !== null);
-      return [label.get(k)!, compact({...summary(ctx, k), ...repeats, joined_incident: relative(joins.length ? Math.min(...joins) : null, origin),
-        joined_via: joinedVia(ctx, k)})];
+      // The earliest run to start need not be the first to join: the member joined when, and how, its first run to join did.
+      const first = all.reduce((a, r) => (ctx.since.get(r) ?? Infinity) < (ctx.since.get(a) ?? Infinity) ? r : a);
+      return [label.get(k)!, compact({...summary(ctx, k), ...repeats, joined_incident: relative(ctx.since.get(first) ?? null, origin),
+        joined_via: joinedVia(ctx, first)})];
     })),
     candidates,
   };

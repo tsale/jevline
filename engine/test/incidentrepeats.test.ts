@@ -7,6 +7,7 @@ import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {analyze, findSeed, load} from '../src/analyze.ts';
+import {investigate} from '../src/investigate.ts';
 import {JevClient} from '../src/jev.ts';
 import {standIn} from '../src/standin.ts';
 import {ecs, EVENTS, explorer, updater, type Ev, type Proc} from './incident.ts';
@@ -129,4 +130,58 @@ test('processes the logs name only by PID or GUID are never folded together', as
   const members = asked.flatMap(a => Object.values(a.incident));
   assert.ok(members.some(m => !m.name), 'the unnamed helpers reach the questions');
   assert.ok(members.filter(m => !m.name).every(m => !m.occurrences), 'and none of them stands for several processes');
+});
+
+// Two small graphs given straight to investigate(): one question per candidate, the domain asked last.
+type Node = {key: string; type: string; name: string; pid?: number; parent?: string; cmd?: string; start: number | null; firstSeen: number; end?: null; host?: string; events: []; starts?: []};
+type Shown = {name?: string; command_line?: string; parent?: string; occurrences?: number; joined_incident?: string; joined_via?: {what: string; from: string}[]};
+
+async function domainQuestion(build: (proc: (key: string, name: string, pid: number, start: number, parent?: string, cmd?: string) => void,
+  link: (type: string, from: string, to: string, t: number, detail?: string) => void) => void): Promise<Record<string, Shown>> {
+  const nodes = new Map<string, Node>(), touching = new Map<string, unknown[]>();
+  const proc = (key: string, name: string, pid: number, start: number, parent?: string, cmd = name) =>
+    nodes.set(key, {key, type: 'process', name, pid, parent, cmd, start: start * 1e6, firstSeen: start * 1e6, end: null, host: 'h', events: [], starts: []});
+  const link = (type: string, from: string, to: string, t: number, detail?: string) => {
+    const l = {type, from, to, t: t * 1e6, last: t * 1e6, act: t * 1e6, count: 1, evidence: [], detail};
+    for (const k of type === 'contacted' ? [from, to] : [from]) touching.set(k, [...(touching.get(k) ?? []), l]);
+  };
+  proc('s', 'seed.exe', 1, 0);
+  nodes.set('d', {key: 'd', name: 'example.com', type: 'domain', start: null, firstSeen: 30e6, events: []});
+  build(proc, link);
+  let shown: Record<string, Shown> = {};
+  await investigate([], nodes as never, {touching} as never, 's', {ask: async (body: string) => {
+    const {state} = JSON.parse(body) as {state: {incident: Record<string, Shown>; candidates: {C1: {name?: string}}}};
+    const domain = state.candidates.C1.name === 'example.com';
+    if (domain) shown = state.incident;
+    return {answers: {C1: {noul: domain ? 0 : 1}}};
+  }} as never, {batchSize: 1, maxRounds: 10, maxCandidatesPerRound: 10, threshold: 0.8} as never);
+  return shown;
+}
+
+test('children of parents with different commands stay separate', async () => {
+  const shown = await domainQuestion((proc, link) => {
+    for (const [i, arg] of [[10, 'report2024.exe'], [20, 'cleanup2025.exe']] as const) {
+      proc(`p${i}`, 'upd.exe', i, i, 's', `upd.exe ${arg}`); proc(`h${i}`, 'helper.exe', i + 1, i + 1, `p${i}`);
+      link('spawned', 's', `p${i}`, i); link('spawned', `p${i}`, `h${i}`, i + 1); link('contacted', `p${i}`, 'd', i + 2); link('contacted', `h${i}`, 'd', i + 3);
+    }
+  });
+  const helpers = Object.values(shown).filter(m => m.name === 'helper.exe');
+  assert.equal(helpers.length, 2, 'each upd.exe command\'s helper is its own entry');
+  assert.ok(helpers.every(m => !m.occurrences));
+});
+
+test('a folded member says how its first run to join joined', async () => {
+  // The helpers ran before either launcher; the later-starting one joined first, through the earlier launcher.
+  const shown = await domainQuestion((proc, link) => {
+    for (const i of [10, 20]) {
+      proc(`p${i}`, 'launcher.exe', i, i, 's'); proc(`h${i}`, 'helper.exe', i + 1, -i);
+      link('spawned', 's', `p${i}`, i); link('injected', `p${i}`, `h${i}`, i + 1, 'CreateRemoteThread');
+      if (i === 20) link('contacted', `p${i}`, 'd', i + 2);
+      link('contacted', `h${i}`, 'd', i + 3);
+    }
+  });
+  const helper = Object.values(shown).find(m => m.name === 'helper.exe' && m.occurrences === 2);
+  assert.ok(helper, 'the two identical helpers are one entry');
+  assert.equal(helper.joined_incident, '+00:00:11');
+  assert.deepEqual(helper.joined_via?.map(v => v.from), ['launcher.exe (10)'], 'through the launcher that was running then');
 });
