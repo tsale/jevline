@@ -133,16 +133,16 @@ test('processes the logs name only by PID or GUID are never folded together', as
 });
 
 // Two small graphs given straight to investigate(): one question per candidate, the domain asked last.
-type Node = {key: string; type: string; name: string; pid?: number; parent?: string; cmd?: string; start: number | null; firstSeen: number; end?: null; host?: string; events: []; starts?: []};
-type Shown = {name?: string; command_line?: string; parent?: string; occurrences?: number; joined_incident?: string; joined_via?: {what: string; from: string}[]};
+type Node = {key: string; type: string; name: string; path?: string; pid?: number; parent?: string; cmd?: string; start: number | null; firstSeen: number; end?: null; host?: string; events: []; starts?: []};
+type Shown = {name?: string; pid?: number; started?: string; ended?: string; command_line?: string; parent?: string; occurrences?: number; joined_incident?: string; joined_via?: {what: string; from: string}[]};
 
-async function domainQuestion(build: (proc: (key: string, name: string, pid: number, start: number, parent?: string, cmd?: string) => void,
-  link: (type: string, from: string, to: string, t: number, detail?: string) => void) => void): Promise<Record<string, Shown>> {
+async function domainQuestion(build: (proc: (key: string, name: string, pid: number, start: number, parent?: string, cmd?: string, path?: string) => void,
+  link: (type: string, from: string, to: string, t: number, detail?: string, last?: number, count?: number) => void) => void): Promise<Record<string, Shown>> {
   const nodes = new Map<string, Node>(), touching = new Map<string, unknown[]>();
-  const proc = (key: string, name: string, pid: number, start: number, parent?: string, cmd = name) =>
-    nodes.set(key, {key, type: 'process', name, pid, parent, cmd, start: start * 1e6, firstSeen: start * 1e6, end: null, host: 'h', events: [], starts: []});
-  const link = (type: string, from: string, to: string, t: number, detail?: string) => {
-    const l = {type, from, to, t: t * 1e6, last: t * 1e6, act: t * 1e6, count: 1, evidence: [], detail};
+  const proc = (key: string, name: string, pid: number, start: number, parent?: string, cmd = name, path?: string) =>
+    nodes.set(key, {key, type: 'process', name, path, pid, parent, cmd, start: start * 1e6, firstSeen: start * 1e6, end: null, host: 'h', events: [], starts: []});
+  const link = (type: string, from: string, to: string, t: number, detail?: string, last = t, count = 1) => {
+    const l = {type, from, to, t: t * 1e6, last: last * 1e6, act: t * 1e6, count, evidence: [], detail};
     for (const k of type === 'contacted' ? [from, to] : [from]) touching.set(k, [...(touching.get(k) ?? []), l]);
   };
   proc('s', 'seed.exe', 1, 0);
@@ -184,4 +184,32 @@ test('a folded member says how its first run to join joined', async () => {
   assert.ok(helper, 'the two identical helpers are one entry');
   assert.equal(helper.joined_incident, '+00:00:11');
   assert.deepEqual(helper.joined_via?.map(v => v.from), ['launcher.exe (10)'], 'through the launcher that was running then');
+  assert.deepEqual([helper.pid, helper.started, helper.ended], [undefined, undefined, undefined], 'and no one run\'s PID, start or end');
 });
+
+test('a run that touched the candidate before it joined stays separate', async () => {
+  // Two helpers already running are injected at 11s and 61s; the second's lookups began long before that.
+  const shown = await domainQuestion((proc, link) => {
+    for (const i of [10, 60]) {
+      proc(`p${i}`, 'launcher.exe', i, i, 's'); proc(`h${i}`, 'helper.exe', i + 1, -100 + i);
+      link('spawned', 's', `p${i}`, i); link('injected', `p${i}`, `h${i}`, i + 1, 'CreateRemoteThread');
+    }
+    link('contacted', 'h10', 'd', 12); link('contacted', 'h60', 'd', 20, undefined, 62, 5);
+  });
+  const helpers = Object.values(shown).filter(m => m.name === 'helper.exe');
+  assert.equal(helpers.length, 2, 'the contact before joining is not shown as the incident\'s');
+});
+
+for (const [what, a, b] of [['paths that differ only in case', ['foo', '/opt/foo'], ['foo', '/Opt/foo']],
+  ['different names behind a placeholder path', ['foo', '-'], ['bar', '-']]] as const) {
+  test(`processes with ${what} stay separate`, async () => {
+    const shown = await domainQuestion((proc, link) => {
+      for (const [i, [name, path]] of [[10, a], [20, b]] as const) {
+        proc(`p${i}`, name, i, i, 's', 'run', path); link('spawned', 's', `p${i}`, i); link('contacted', `p${i}`, 'd', i + 2);
+      }
+    });
+    const runs = Object.values(shown).filter(m => m.parent === 'seed.exe');
+    assert.equal(runs.length, 2);
+    assert.ok(runs.every(m => !m.occurrences));
+  });
+}

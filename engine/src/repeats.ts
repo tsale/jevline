@@ -40,8 +40,9 @@ export function sameDetail(kind: string, detail: string | undefined): string | u
  * (or an identical) parent and linked to the incident the same way. `order` is the members by start
  * time; each gets its representative, the earliest of its identical set. Members in `keep` (the seed)
  * and accounts, hosts, addresses and domains, which are unique by definition, represent themselves.
- * `strict` (a question to the model, which sees each command) needs the exact folder and command line, and a
- * process with no known executable represents itself: nothing says two such processes ran the same program.
+ * `strict` (a question to the model, which sees each command) needs the exact path, name and command line, and
+ * a process with no known executable (none, or a placeholder such as '-') represents itself: nothing says two
+ * such processes ran the same program.
  */
 export function identicalMembers(order: string[], nodes: Map<string, ProcessNode>, linksOf: (key: string) => Link[] | undefined,
   keep: Set<string>, strict = false): Map<string, string> {
@@ -53,11 +54,11 @@ export function identicalMembers(order: string[], nodes: Map<string, ProcessNode
     const as = (key: string | undefined) => key === undefined ? '' : next.get(key) ?? previous.get(key) ?? key;
     for (const key of order) {
       const n = nodes.get(key)!;
-      if (n.type !== 'process' || keep.has(key) || (strict && !(n.path || n.name))) { next.set(key, key); continue; }
+      if (n.type !== 'process' || keep.has(key) || (strict && !known(n.path) && !known(n.name))) { next.set(key, key); continue; }
       const via = [...new Set((linksOf(key) ?? []).map(l => `${l.type}>${as(l.from === key ? l.to : l.from)}`))].sort();
       const path = (n.path ?? n.name ?? '').toLowerCase(), cut = path.search(/[^\\/]*$/);
-      const folder = path.slice(0, cut), cmd = strict ? n.cmd : n.cmd && variable(n.cmd, true);
-      const id = JSON.stringify([n.host, strict ? folder : variable(folder), path.slice(cut), cmd, n.user, n.sha256, as(n.parent), via]);
+      const id = JSON.stringify([n.host, ...strict ? [n.path, n.name, n.cmd] : [variable(path.slice(0, cut)), path.slice(cut), n.cmd && variable(n.cmd, true)],
+        n.user, n.sha256, as(n.parent), via]);
       const earlier = first.get(id);
       if (earlier === undefined) first.set(id, key);
       next.set(key, earlier ?? key);
@@ -67,6 +68,8 @@ export function identicalMembers(order: string[], nodes: Map<string, ProcessNode
   }
   return representative;
 }
+
+const known = (name: string | undefined) => name !== undefined && /[A-Za-z0-9]/.test(name);
 
 /**
  * Time-ordered items split into runs of the same activity (items with the same key). A run continues

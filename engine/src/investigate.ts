@@ -483,12 +483,14 @@ function request(ctx: Context, batch: Group[], incident: string[], options: Inve
     ctx.identical = {size: incident.length, same: identicalMembers([...incident].sort(byStart), ctx.nodes, k => ctx.joined.get(k),
       new Set([ctx.seed.key, ...ctx.confirmed]), true)};
   const same = batch.length === 1 ? ctx.identical!.same : new Map<string, string>();
-  // Runs fold only when they reach the candidate the same way: one that wrote a file and one that started it stay apart.
+  // Runs fold only when they reach the candidate the same way: one that wrote a file and one that started it stay apart,
+  // and so do one that touched the candidate only after it joined the incident and one that did before.
   const reachOf = new Map<string, string[]>();
   if (batch.length === 1) {
     const [asked, toAsked] = batch[0]!.members[0]!;
     for (const l of toAsked) {
-      const other = l.from === asked ? l.to : l.from, how = JSON.stringify([l.type, l.to === asked, l.detail ?? null]), seen = reachOf.get(other);
+      const other = l.from === asked ? l.to : l.from, since = ctx.since.get(other);
+      const how = JSON.stringify([l.type, l.to === asked, l.detail ?? null, since != null && l.t !== null && l.t < since]), seen = reachOf.get(other);
       if (seen) seen.push(how); else reachOf.set(other, [how]);
     }
   }
@@ -525,7 +527,9 @@ function request(ctx: Context, batch: Group[], incident: string[], options: Inve
         last_started: relative(ctx.nodes.get(all.at(-1)!)!.start, origin)}) : {};
       // The earliest run to start need not be the first to join: the member joined when, and how, its first run to join did.
       const first = all.reduce((a, r) => (ctx.since.get(r) ?? Infinity) < (ctx.since.get(a) ?? Infinity) ? r : a);
-      return [label.get(k)!, compact({...summary(ctx, k), ...repeats, joined_incident: relative(ctx.since.get(first) ?? null, origin),
+      // A folded entry stands for several processes: one run's PID, start and end would not describe the others.
+      const {pid: _pid, started: _started, ended: _ended, ...shared} = summary(ctx, k) as Record<string, unknown>;
+      return [label.get(k)!, compact({...all.length > 1 ? shared : summary(ctx, k), ...repeats, joined_incident: relative(ctx.since.get(first) ?? null, origin),
         joined_via: joinedVia(ctx, first)})];
     })),
     candidates,
