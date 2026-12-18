@@ -494,7 +494,9 @@ function request(ctx: Context, batch: Group[], incident: string[], options: Inve
   const reach = (k: string) => (reachOf.get(k) ?? []).sort().join();
   const groups = new Map<string, string[]>();
   for (const k of [...involved].sort(byStart)) {
-    const group = JSON.stringify([same.get(k) ?? k, batch.length === 1 ? reach(k) : '']), all = groups.get(group);
+    // Stricter than the report: the exact command line, and a process with no known executable stays its own entry.
+    const n = ctx.nodes.get(k)!, image = n.path || n.name;
+    const group = JSON.stringify(image ? [same.get(k) ?? k, batch.length === 1 ? reach(k) : '', n.cmd ?? null, image] : [k]), all = groups.get(group);
     if (all) all.push(k); else groups.set(group, [k]);
   }
   const runs = new Map([...groups.values()].map(all => [all[0]!, all]));

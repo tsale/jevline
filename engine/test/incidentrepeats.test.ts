@@ -35,9 +35,10 @@ function repeats(viaHelper: boolean): Ev[] {
 type Member = {name?: string; occurrences?: number; first_started?: string; last_started?: string};
 type Candidate = {links?: {from?: string; what: string; detail?: string; times?: number}[]};
 
-async function questions(viaHelper: boolean, batchSize = 1) {
-  const path = join(dir, `repeats-${viaHelper}-${batchSize}.ndjson`);
-  writeFileSync(path, ecs([...EVENTS, ...repeats(viaHelper)]).join('\n') + '\n');
+async function questions(viaHelper: boolean, batchSize = 1, unnamed = false) {
+  const path = join(dir, `repeats-${viaHelper}-${batchSize}-${unnamed}.ndjson`);
+  const events = repeats(viaHelper).map(e => unnamed && e.p.image.endsWith('helper.exe') ? {...e, p: {...e.p, image: '', cmd: ''}} : e);
+  writeFileSync(path, ecs([...EVENTS, ...events]).join('\n') + '\n');
   const base = standIn();
   const asked: {incident: Record<string, Member>; candidates: Record<string, Candidate>}[] = [];
   const counting = async (body: string) => {
@@ -103,4 +104,29 @@ test('runs that reach the candidate differently stay separate', async () => {
   assert.ok(aboutX.length > 0, 'x.exe is asked about');
   for (const a of aboutX)
     assert.ok(Object.values(a.incident).every(m => m.name !== 'upd.exe' || m.occurrences === undefined), 'the writer and the starter are separate members');
+});
+
+test('runs with different command lines stay separate', async () => {
+  // identicalMembers() treats digit-bearing words as changing parts; a question still shows each distinct command.
+  const variant = (i: number, cmd: string): Proc => ({...run(i), cmd});
+  const events: Ev[] = [{code: 1, t: 4000, p: variant(0, 'upd.exe report2024.exe')}, {code: 22, t: 4001, p: variant(0, 'upd.exe report2024.exe'), query: 'c2.example'},
+    {code: 1, t: 4600, p: variant(1, 'upd.exe cleanup2025.exe')}, {code: 22, t: 4601, p: variant(1, 'upd.exe cleanup2025.exe'), query: 'c2.example'}];
+  const path = join(dir, 'variants.ndjson');
+  writeFileSync(path, ecs([...EVENTS, ...events]).join('\n') + '\n');
+  const base = standIn();
+  const asked: {incident: Record<string, Member & {command_line?: string}>}[] = [];
+  const loaded = await load([{path, format: 'auto' as const}]);
+  await analyze(loaded, findSeed(loaded, 'name:invoice.exe').key, new JevClient(async body => {
+    asked.push((JSON.parse(body) as {state: (typeof asked)[number]}).state); return base(body);
+  }), {description: 'Confirmed malicious.', model: 'm', threshold: 0.8, batchSize: 1, maxRounds: 20, maxCandidatesPerRound: 50, transport: 'test'});
+  const shown = new Set(asked.flatMap(a => Object.values(a.incident)).map(m => m.command_line).filter(c => c?.includes('20')));
+  assert.deepEqual([...shown].sort(), ['upd.exe cleanup2025.exe', 'upd.exe report2024.exe'], 'both commands reach Jev');
+});
+
+test('processes the logs name only by PID or GUID are never folded together', async () => {
+  // Nothing says two unnamed processes ran the same program, so each stays its own entry.
+  const asked = await questions(true, 1, true);
+  const members = asked.flatMap(a => Object.values(a.incident));
+  assert.ok(members.some(m => !m.name), 'the unnamed helpers reach the questions');
+  assert.ok(members.filter(m => !m.name).every(m => !m.occurrences), 'and none of them stands for several processes');
 });
