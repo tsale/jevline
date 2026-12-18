@@ -6,7 +6,7 @@
 import type {EntityType, Event, Link, LinkType, ProcessNode} from './model.ts';
 import {isInternal} from './entities.ts';
 import type {Graph} from './links.ts';
-import {variable} from './repeats.ts';
+import {identicalMembers, variable} from './repeats.ts';
 import {compareLinks, conclusiveInjection, describe, EXECUTABLE, injectionCapable, PERSISTENCE_KEY, UNDIRECTED} from './links.ts';
 import type {JevClient, JevResponse} from './jev.ts';
 import {sha256} from './jev.ts';
@@ -74,7 +74,9 @@ interface Context { events: Event[]; nodes: Map<string, ProcessNode>; graph: Gra
   /** The links each member joined through (the seed has none). */
   joined: Map<string, Link[]>;
   /** Members the analyst confirmed alongside the seed. */
-  confirmed: Set<string> }
+  confirmed: Set<string>;
+  /** Each member's representative among identical members, for the incident at this size (it only grows). */
+  identical?: {size: number; same: Map<string, string>} }
 
 /** Ask Jev outward from the seed until no new process is linked. */
 export async function investigate(events: Event[], nodes: Map<string, ProcessNode>, graph: Graph, seedKey: string,
@@ -446,6 +448,22 @@ function joinedVia(ctx: Context, key: string): {what: string; from: string}[] | 
 }
 
 /** The exact request body for one batch, and the label of each candidate in it. */
+interface ShownLink { from: string | undefined; what: string; t: number | null; last: number | null; count: number; detail: string | undefined }
+
+/** Links that read the same once folded runs share a label (every run's lookup of one domain) are one link,
+ * with how many times and when first and last: one per run would grow the request with every run. */
+function sameLinks(links: ShownLink[]): ShownLink[] {
+  const merged = new Map<string, ShownLink>();
+  for (const l of links) {
+    const id = JSON.stringify([l.from, l.what, l.detail]), m = merged.get(id);
+    if (!m) { merged.set(id, {...l}); continue; }
+    m.count += l.count;
+    if (l.t !== null && (m.t === null || l.t < m.t)) m.t = l.t;
+    if (l.last !== null && (m.last === null || l.last > m.last)) m.last = l.last;
+  }
+  return [...merged.values()];
+}
+
 function request(ctx: Context, batch: Group[], incident: string[], options: InvestigateOptions): {body: string; labels: string[]} {
   const origin = ctx.seed.start ?? ctx.seed.firstSeen;
   // Incident processes this batch's links come from, labelled in the order they joined (seed first). A shared
@@ -453,7 +471,39 @@ function request(ctx: Context, batch: Group[], incident: string[], options: Inve
   const sources = new Set(batch.flatMap(g => { const [key, links] = g.members[0]!; return links.map(l => l.from === key ? l.to : l.from); }));
   const label = new Map<string, string>([[ctx.seed.key, 'seed']]);
   const involved = incident.filter(k => k !== ctx.seed.key && sources.has(k));
-  involved.forEach((k, i) => label.set(k, `I${i + 1}`));
+  // The same process again (a scheduled task's every run) is one member, as in the report: each repeat would
+  // otherwise be its own entry, and a recurring task grows the request past the model's limit within a day.
+  // Identity is judged across the whole incident, so a fresh launcher per run still makes its children identical;
+  // each entry counts only the runs this question involves, and shows the earliest of them. Identity here is strict
+  // (the exact command, a known executable): the model reads each command, and differing ones must each reach it. Only a one-candidate
+  // question folds (the default): with several, different runs' children would seem to share one parent run.
+  const at = (k: string) => { const n = ctx.nodes.get(k)!; return n.start ?? n.firstSeen ?? Infinity; };
+  const byStart = (a: string, b: string) => at(a) - at(b);
+  if (batch.length === 1 && ctx.identical?.size !== incident.length)
+    ctx.identical = {size: incident.length, same: identicalMembers([...incident].sort(byStart), ctx.nodes, k => ctx.joined.get(k),
+      new Set([ctx.seed.key, ...ctx.confirmed]), true)};
+  const same = batch.length === 1 ? ctx.identical!.same : new Map<string, string>();
+  // Runs fold only when they reach the candidate the same way: one that wrote a file and one that started it stay apart,
+  // and so do one that touched the candidate only after it joined the incident and one that did before.
+  const reachOf = new Map<string, string[]>();
+  if (batch.length === 1) {
+    const [asked, toAsked] = batch[0]!.members[0]!;
+    for (const l of toAsked) {
+      const other = l.from === asked ? l.to : l.from, since = ctx.since.get(other);
+      const how = JSON.stringify([l.type, l.to === asked, l.detail ?? null, since != null && l.t !== null && l.t < since]), seen = reachOf.get(other);
+      if (seen) seen.push(how); else reachOf.set(other, [how]);
+    }
+  }
+  const reach = (k: string) => (reachOf.get(k) ?? []).sort().join();
+  const groups = new Map<string, string[]>();
+  for (const k of [...involved].sort(byStart)) {
+    const group = JSON.stringify([same.get(k) ?? k, batch.length === 1 ? reach(k) : '']), all = groups.get(group);
+    if (all) all.push(k); else groups.set(group, [k]);
+  }
+  const runs = new Map([...groups.values()].map(all => [all[0]!, all]));
+  const heads = involved.filter(k => runs.has(k));
+  heads.forEach((k, i) => label.set(k, `I${i + 1}`));
+  for (const all of groups.values()) for (const k of all) label.set(k, label.get(all[0]!)!);
   const labels = batch.map((_, i) => `C${i + 1}`);
   const candidates: Record<string, unknown> = {};
   batch.forEach((g, i) => {
@@ -462,16 +512,26 @@ function request(ctx: Context, batch: Group[], incident: string[], options: Inve
       first_started: relative(ctx.nodes.get(key)!.start, origin), last_started: relative(ctx.nodes.get(g.members.at(-1)![0])!.start, origin)}) : {};
     candidates[labels[i]!] = {
       ...summary(ctx, key), ...repeats,
-      links: links.map(l => compact({from: label.get(l.from === key ? l.to : l.from), what: linkText(l.type, l.to === key),
-        at: relative(l.t, origin), ...(l.count > 1 ? {times: l.count, last: relative(l.last, origin)} : {}), detail: clip(l.detail, 200)})),
+      links: sameLinks(links.map(l => ({from: label.get(l.from === key ? l.to : l.from), what: linkText(l.type, l.to === key),
+        t: l.t, last: l.last, count: l.count, detail: clip(l.detail, 200)}))).map(l => compact({from: l.from, what: l.what,
+        at: relative(l.t, origin), ...(l.count > 1 ? {times: l.count, last: relative(l.last, origin)} : {}), detail: l.detail})),
       activity: compact(activity(ctx, key, firstLink(links))),
     };
   });
   const state = {
     analyst_context: options.description,
     seed: {...summary(ctx, ctx.seed.key), activity: compact(activity(ctx, ctx.seed.key, null))},
-    incident: Object.fromEntries(involved.map(k => [label.get(k)!,
-      compact({...summary(ctx, k), joined_incident: relative(ctx.since.get(k) ?? null, origin), joined_via: joinedVia(ctx, k)})])),
+    incident: Object.fromEntries(heads.map(k => {
+      const all = runs.get(k)!;
+      const repeats = all.length > 1 ? compact({occurrences: all.length, first_started: relative(ctx.nodes.get(all[0]!)!.start, origin),
+        last_started: relative(ctx.nodes.get(all.at(-1)!)!.start, origin)}) : {};
+      // The earliest run to start need not be the first to join: the member joined when, and how, its first run to join did.
+      const first = all.reduce((a, r) => (ctx.since.get(r) ?? Infinity) < (ctx.since.get(a) ?? Infinity) ? r : a);
+      // A folded entry stands for several processes: one run's PID, start and end would not describe the others.
+      const {pid: _pid, started: _started, ended: _ended, ...shared} = summary(ctx, k) as Record<string, unknown>;
+      return [label.get(k)!, compact({...all.length > 1 ? shared : summary(ctx, k), ...repeats, joined_incident: relative(ctx.since.get(first) ?? null, origin),
+        joined_via: joinedVia(ctx, first)})];
+    })),
     candidates,
   };
   const questions = Object.assign({}, ...labels.map(question));
