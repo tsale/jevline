@@ -483,9 +483,15 @@ function request(ctx: Context, batch: Group[], incident: string[], options: Inve
       new Set([ctx.seed.key, ...ctx.confirmed]))};
   const same = batch.length === 1 ? ctx.identical!.same : new Map<string, string>();
   // Runs fold only when they reach the candidate the same way: one that wrote a file and one that started it stay apart.
-  const [asked, toAsked] = batch[0]!.members[0]!;
-  const reach = (k: string) => toAsked.filter(l => (l.from === asked ? l.to : l.from) === k)
-    .map(l => JSON.stringify([l.type, l.to === asked, l.detail ?? null])).sort().join();
+  const reachOf = new Map<string, string[]>();
+  if (batch.length === 1) {
+    const [asked, toAsked] = batch[0]!.members[0]!;
+    for (const l of toAsked) {
+      const other = l.from === asked ? l.to : l.from, how = JSON.stringify([l.type, l.to === asked, l.detail ?? null]), seen = reachOf.get(other);
+      if (seen) seen.push(how); else reachOf.set(other, [how]);
+    }
+  }
+  const reach = (k: string) => (reachOf.get(k) ?? []).sort().join();
   const groups = new Map<string, string[]>();
   for (const k of [...involved].sort(byStart)) {
     const group = JSON.stringify([same.get(k) ?? k, batch.length === 1 ? reach(k) : '']), all = groups.get(group);
