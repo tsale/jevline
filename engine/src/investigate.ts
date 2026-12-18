@@ -6,7 +6,7 @@
 import type {EntityType, Event, Link, LinkType, ProcessNode} from './model.ts';
 import {isInternal} from './entities.ts';
 import type {Graph} from './links.ts';
-import {variable} from './repeats.ts';
+import {identicalMembers, variable} from './repeats.ts';
 import {compareLinks, conclusiveInjection, describe, EXECUTABLE, injectionCapable, PERSISTENCE_KEY, UNDIRECTED} from './links.ts';
 import type {JevClient, JevResponse} from './jev.ts';
 import {sha256} from './jev.ts';
@@ -453,7 +453,15 @@ function request(ctx: Context, batch: Group[], incident: string[], options: Inve
   const sources = new Set(batch.flatMap(g => { const [key, links] = g.members[0]!; return links.map(l => l.from === key ? l.to : l.from); }));
   const label = new Map<string, string>([[ctx.seed.key, 'seed']]);
   const involved = incident.filter(k => k !== ctx.seed.key && sources.has(k));
-  involved.forEach((k, i) => label.set(k, `I${i + 1}`));
+  // The same process again (a scheduled task's every run) is one member, as in the report: each repeat would
+  // otherwise be its own entry, and a recurring task grows the request past the model's limit within a day.
+  const byStart = [...involved].sort((a, b) => (ctx.nodes.get(a)!.start ?? Infinity) - (ctx.nodes.get(b)!.start ?? Infinity));
+  const same = identicalMembers(byStart, ctx.nodes, k => ctx.joined.get(k), new Set([ctx.seed.key, ...ctx.confirmed]));
+  const runs = new Map<string, string[]>();
+  for (const k of byStart) { const head = same.get(k) ?? k; runs.set(head, [...runs.get(head) ?? [], k]); }
+  const heads = involved.filter(k => runs.has(k));
+  heads.forEach((k, i) => label.set(k, `I${i + 1}`));
+  for (const k of involved) label.set(k, label.get(same.get(k) ?? k)!);
   const labels = batch.map((_, i) => `C${i + 1}`);
   const candidates: Record<string, unknown> = {};
   batch.forEach((g, i) => {
@@ -470,8 +478,12 @@ function request(ctx: Context, batch: Group[], incident: string[], options: Inve
   const state = {
     analyst_context: options.description,
     seed: {...summary(ctx, ctx.seed.key), activity: compact(activity(ctx, ctx.seed.key, null))},
-    incident: Object.fromEntries(involved.map(k => [label.get(k)!,
-      compact({...summary(ctx, k), joined_incident: relative(ctx.since.get(k) ?? null, origin), joined_via: joinedVia(ctx, k)})])),
+    incident: Object.fromEntries(heads.map(k => {
+      const all = runs.get(k)!;
+      const repeats = all.length > 1 ? compact({occurrences: all.length, first_started: relative(ctx.nodes.get(all[0]!)!.start, origin),
+        last_started: relative(ctx.nodes.get(all.at(-1)!)!.start, origin)}) : {};
+      return [label.get(k)!, compact({...summary(ctx, k), ...repeats, joined_incident: relative(ctx.since.get(k) ?? null, origin), joined_via: joinedVia(ctx, k)})];
+    })),
     candidates,
   };
   const questions = Object.assign({}, ...labels.map(question));
