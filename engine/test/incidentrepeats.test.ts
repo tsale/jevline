@@ -35,8 +35,8 @@ function repeats(viaHelper: boolean): Ev[] {
 type Member = {name?: string; occurrences?: number; first_started?: string; last_started?: string};
 type Candidate = {links?: {from?: string; what: string; detail?: string; times?: number}[]};
 
-async function questions(viaHelper: boolean) {
-  const path = join(dir, `repeats-${viaHelper}.ndjson`);
+async function questions(viaHelper: boolean, batchSize = 1) {
+  const path = join(dir, `repeats-${viaHelper}-${batchSize}.ndjson`);
   writeFileSync(path, ecs([...EVENTS, ...repeats(viaHelper)]).join('\n') + '\n');
   const base = standIn();
   const asked: {incident: Record<string, Member>; candidates: Record<string, Candidate>}[] = [];
@@ -46,7 +46,7 @@ async function questions(viaHelper: boolean) {
   };
   const loaded = await load([{path, format: 'auto' as const}]);
   await analyze(loaded, findSeed(loaded, 'name:invoice.exe').key, new JevClient(counting),
-    {description: 'Confirmed malicious.', model: 'm', threshold: 0.8, batchSize: 1, maxRounds: 20, maxCandidatesPerRound: 50, transport: 'test'});
+    {description: 'Confirmed malicious.', model: 'm', threshold: 0.8, batchSize, maxRounds: 20, maxCandidatesPerRound: 50, transport: 'test'});
   return asked;
 }
 
@@ -65,3 +65,23 @@ for (const [viaHelper, name] of [[false, 'upd.exe'], [true, 'helper.exe']] as co
     }
   });
 }
+
+test('a question about several candidates keeps each run separate', async () => {
+  // Two identical runs each start a different child; asked together, the children must not seem to share one parent run.
+  const child = (i: number, name: string): Proc => ({guid: `26BBF027-0000-6AB1-${String(4000 + i).padStart(4, '0')}-000000005C00`,
+    pid: 6100 + i, image: `C:\\Users\\alice\\AppData\\Roaming\\${name}`, cmd: name, parent: run(i)});
+  const events: Ev[] = [{code: 1, t: 4000, p: run(0)}, {code: 1, t: 4001, p: child(0, 'a.exe')},
+    {code: 1, t: 4600, p: run(1)}, {code: 1, t: 4601, p: child(1, 'b.exe')}];
+  const path = join(dir, 'children.ndjson');
+  writeFileSync(path, ecs([...EVENTS, ...events]).join('\n') + '\n');
+  const base = standIn();
+  const asked: {incident: Record<string, Member>; candidates: Record<string, {name?: string}>}[] = [];
+  const loaded = await load([{path, format: 'auto' as const}]);
+  await analyze(loaded, findSeed(loaded, 'name:invoice.exe').key, new JevClient(async body => {
+    asked.push((JSON.parse(body) as {state: (typeof asked)[number]}).state); return base(body);
+  }), {description: 'Confirmed malicious.', model: 'm', threshold: 0.8, batchSize: 50, maxRounds: 20, maxCandidatesPerRound: 50, transport: 'test'});
+  const together = asked.filter(a => ['a.exe', 'b.exe'].every(n => Object.values(a.candidates).some(c => c.name === n)));
+  assert.ok(together.length > 0, 'both children are asked about in one question');
+  for (const a of together)
+    assert.equal(Object.values(a.incident).filter(m => m.name === 'upd.exe' && m.occurrences === undefined).length, 2, 'each run is its own member');
+});

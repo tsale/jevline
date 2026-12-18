@@ -74,7 +74,9 @@ interface Context { events: Event[]; nodes: Map<string, ProcessNode>; graph: Gra
   /** The links each member joined through (the seed has none). */
   joined: Map<string, Link[]>;
   /** Members the analyst confirmed alongside the seed. */
-  confirmed: Set<string> }
+  confirmed: Set<string>;
+  /** Each member's representative among identical members, for the incident at this size (it only grows). */
+  identical?: {size: number; same: Map<string, string>} }
 
 /** Ask Jev outward from the seed until no new process is linked. */
 export async function investigate(events: Event[], nodes: Map<string, ProcessNode>, graph: Graph, seedKey: string,
@@ -472,11 +474,18 @@ function request(ctx: Context, batch: Group[], incident: string[], options: Inve
   // The same process again (a scheduled task's every run) is one member, as in the report: each repeat would
   // otherwise be its own entry, and a recurring task grows the request past the model's limit within a day.
   // Identity is judged across the whole incident, so a fresh launcher per run still makes its children identical;
-  // each entry counts only the runs this question involves, and shows the earliest of them.
+  // each entry counts only the runs this question involves, and shows the earliest of them. Only a one-candidate
+  // question folds (the default): with several, different runs' children would seem to share one parent run.
   const byStart = (a: string, b: string) => (ctx.nodes.get(a)!.start ?? Infinity) - (ctx.nodes.get(b)!.start ?? Infinity);
-  const same = identicalMembers([...incident].sort(byStart), ctx.nodes, k => ctx.joined.get(k), new Set([ctx.seed.key, ...ctx.confirmed]));
+  if (batch.length === 1 && ctx.identical?.size !== incident.length)
+    ctx.identical = {size: incident.length, same: identicalMembers([...incident].sort(byStart), ctx.nodes, k => ctx.joined.get(k),
+      new Set([ctx.seed.key, ...ctx.confirmed]))};
+  const same = batch.length === 1 ? ctx.identical!.same : new Map<string, string>();
   const groups = new Map<string, string[]>();
-  for (const k of [...involved].sort(byStart)) { const group = same.get(k) ?? k; groups.set(group, [...groups.get(group) ?? [], k]); }
+  for (const k of [...involved].sort(byStart)) {
+    const group = same.get(k) ?? k, all = groups.get(group);
+    if (all) all.push(k); else groups.set(group, [k]);
+  }
   const runs = new Map([...groups.values()].map(all => [all[0]!, all]));
   const heads = involved.filter(k => runs.has(k));
   heads.forEach((k, i) => label.set(k, `I${i + 1}`));
