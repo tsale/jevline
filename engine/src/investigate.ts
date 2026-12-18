@@ -476,20 +476,25 @@ function request(ctx: Context, batch: Group[], incident: string[], options: Inve
   // Identity is judged across the whole incident, so a fresh launcher per run still makes its children identical;
   // each entry counts only the runs this question involves, and shows the earliest of them. Only a one-candidate
   // question folds (the default): with several, different runs' children would seem to share one parent run.
-  const byStart = (a: string, b: string) => (ctx.nodes.get(a)!.start ?? Infinity) - (ctx.nodes.get(b)!.start ?? Infinity);
+  const at = (k: string) => { const n = ctx.nodes.get(k)!; return n.start ?? n.firstSeen ?? Infinity; };
+  const byStart = (a: string, b: string) => at(a) - at(b);
   if (batch.length === 1 && ctx.identical?.size !== incident.length)
     ctx.identical = {size: incident.length, same: identicalMembers([...incident].sort(byStart), ctx.nodes, k => ctx.joined.get(k),
       new Set([ctx.seed.key, ...ctx.confirmed]))};
   const same = batch.length === 1 ? ctx.identical!.same : new Map<string, string>();
+  // Runs fold only when they reach the candidate the same way: one that wrote a file and one that started it stay apart.
+  const [asked, toAsked] = batch[0]!.members[0]!;
+  const reach = (k: string) => toAsked.filter(l => (l.from === asked ? l.to : l.from) === k)
+    .map(l => JSON.stringify([l.type, l.to === asked, l.detail ?? null])).sort().join();
   const groups = new Map<string, string[]>();
   for (const k of [...involved].sort(byStart)) {
-    const group = same.get(k) ?? k, all = groups.get(group);
+    const group = JSON.stringify([same.get(k) ?? k, batch.length === 1 ? reach(k) : '']), all = groups.get(group);
     if (all) all.push(k); else groups.set(group, [k]);
   }
   const runs = new Map([...groups.values()].map(all => [all[0]!, all]));
   const heads = involved.filter(k => runs.has(k));
   heads.forEach((k, i) => label.set(k, `I${i + 1}`));
-  for (const k of involved) label.set(k, label.get(groups.get(same.get(k) ?? k)![0]!)!);
+  for (const all of groups.values()) for (const k of all) label.set(k, label.get(all[0]!)!);
   const labels = batch.map((_, i) => `C${i + 1}`);
   const candidates: Record<string, unknown> = {};
   batch.forEach((g, i) => {

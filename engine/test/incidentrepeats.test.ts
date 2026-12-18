@@ -85,3 +85,22 @@ test('a question about several candidates keeps each run separate', async () => 
   for (const a of together)
     assert.equal(Object.values(a.incident).filter(m => m.name === 'upd.exe' && m.occurrences === undefined).length, 2, 'each run is its own member');
 });
+
+test('runs that reach the candidate differently stay separate', async () => {
+  // One run writes x.exe and exits; a later identical run starts it. Each action keeps the run that did it.
+  const x: Proc = {guid: '26BBF027-0000-6AB1-5000-000000005C00', pid: 7100, image: 'C:\\Users\\alice\\AppData\\Roaming\\x.exe', cmd: 'x.exe', parent: run(1)};
+  const events: Ev[] = [{code: 1, t: 4000, p: run(0)}, {code: 11, t: 4001, p: run(0), path: x.image}, {code: 5, t: 4002, p: run(0)},
+    {code: 1, t: 4600, p: run(1)}, {code: 1, t: 4601, p: x}];
+  const path = join(dir, 'write-then-start.ndjson');
+  writeFileSync(path, ecs([...EVENTS, ...events]).join('\n') + '\n');
+  const base = standIn();
+  const asked: {incident: Record<string, Member>; candidates: Record<string, {name?: string}>}[] = [];
+  const loaded = await load([{path, format: 'auto' as const}]);
+  await analyze(loaded, findSeed(loaded, 'name:invoice.exe').key, new JevClient(async body => {
+    asked.push((JSON.parse(body) as {state: (typeof asked)[number]}).state); return base(body);
+  }), {description: 'Confirmed malicious.', model: 'm', threshold: 0.8, batchSize: 1, maxRounds: 20, maxCandidatesPerRound: 50, transport: 'test'});
+  const aboutX = asked.filter(a => Object.values(a.candidates).some(c => c.name === 'x.exe'));
+  assert.ok(aboutX.length > 0, 'x.exe is asked about');
+  for (const a of aboutX)
+    assert.ok(Object.values(a.incident).every(m => m.name !== 'upd.exe' || m.occurrences === undefined), 'the writer and the starter are separate members');
+});
