@@ -446,6 +446,22 @@ function joinedVia(ctx: Context, key: string): {what: string; from: string}[] | 
 }
 
 /** The exact request body for one batch, and the label of each candidate in it. */
+interface ShownLink { from: string | undefined; what: string; t: number | null; last: number | null; count: number; detail: string | undefined }
+
+/** Links that read the same once folded runs share a label (every run's lookup of one domain) are one link,
+ * with how many times and when first and last: one per run would grow the request with every run. */
+function sameLinks(links: ShownLink[]): ShownLink[] {
+  const merged = new Map<string, ShownLink>();
+  for (const l of links) {
+    const id = JSON.stringify([l.from, l.what, l.detail]), m = merged.get(id);
+    if (!m) { merged.set(id, {...l}); continue; }
+    m.count += l.count;
+    if (l.t !== null && (m.t === null || l.t < m.t)) m.t = l.t;
+    if (l.last !== null && (m.last === null || l.last > m.last)) m.last = l.last;
+  }
+  return [...merged.values()];
+}
+
 function request(ctx: Context, batch: Group[], incident: string[], options: InvestigateOptions): {body: string; labels: string[]} {
   const origin = ctx.seed.start ?? ctx.seed.firstSeen;
   // Incident processes this batch's links come from, labelled in the order they joined (seed first). A shared
@@ -455,13 +471,16 @@ function request(ctx: Context, batch: Group[], incident: string[], options: Inve
   const involved = incident.filter(k => k !== ctx.seed.key && sources.has(k));
   // The same process again (a scheduled task's every run) is one member, as in the report: each repeat would
   // otherwise be its own entry, and a recurring task grows the request past the model's limit within a day.
-  const byStart = [...involved].sort((a, b) => (ctx.nodes.get(a)!.start ?? Infinity) - (ctx.nodes.get(b)!.start ?? Infinity));
-  const same = identicalMembers(byStart, ctx.nodes, k => ctx.joined.get(k), new Set([ctx.seed.key, ...ctx.confirmed]));
-  const runs = new Map<string, string[]>();
-  for (const k of byStart) { const head = same.get(k) ?? k; runs.set(head, [...runs.get(head) ?? [], k]); }
+  // Identity is judged across the whole incident, so a fresh launcher per run still makes its children identical;
+  // each entry counts only the runs this question involves, and shows the earliest of them.
+  const byStart = (a: string, b: string) => (ctx.nodes.get(a)!.start ?? Infinity) - (ctx.nodes.get(b)!.start ?? Infinity);
+  const same = identicalMembers([...incident].sort(byStart), ctx.nodes, k => ctx.joined.get(k), new Set([ctx.seed.key, ...ctx.confirmed]));
+  const groups = new Map<string, string[]>();
+  for (const k of [...involved].sort(byStart)) { const group = same.get(k) ?? k; groups.set(group, [...groups.get(group) ?? [], k]); }
+  const runs = new Map([...groups.values()].map(all => [all[0]!, all]));
   const heads = involved.filter(k => runs.has(k));
   heads.forEach((k, i) => label.set(k, `I${i + 1}`));
-  for (const k of involved) label.set(k, label.get(same.get(k) ?? k)!);
+  for (const k of involved) label.set(k, label.get(groups.get(same.get(k) ?? k)![0]!)!);
   const labels = batch.map((_, i) => `C${i + 1}`);
   const candidates: Record<string, unknown> = {};
   batch.forEach((g, i) => {
@@ -470,8 +489,9 @@ function request(ctx: Context, batch: Group[], incident: string[], options: Inve
       first_started: relative(ctx.nodes.get(key)!.start, origin), last_started: relative(ctx.nodes.get(g.members.at(-1)![0])!.start, origin)}) : {};
     candidates[labels[i]!] = {
       ...summary(ctx, key), ...repeats,
-      links: links.map(l => compact({from: label.get(l.from === key ? l.to : l.from), what: linkText(l.type, l.to === key),
-        at: relative(l.t, origin), ...(l.count > 1 ? {times: l.count, last: relative(l.last, origin)} : {}), detail: clip(l.detail, 200)})),
+      links: sameLinks(links.map(l => ({from: label.get(l.from === key ? l.to : l.from), what: linkText(l.type, l.to === key),
+        t: l.t, last: l.last, count: l.count, detail: clip(l.detail, 200)}))).map(l => compact({from: l.from, what: l.what,
+        at: relative(l.t, origin), ...(l.count > 1 ? {times: l.count, last: relative(l.last, origin)} : {}), detail: l.detail})),
       activity: compact(activity(ctx, key, firstLink(links))),
     };
   });
