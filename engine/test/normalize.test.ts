@@ -35,19 +35,19 @@ test('process IDs: Windows GUIDs ignore braces and case, other IDs keep their ca
 test('hosts and users are compared in one canonical form', () => {
   assert.equal(canonicalHost('CLA-WS-214.corp.example'), 'cla-ws-214');
   assert.equal(canonicalHost('10.10.62.214'), '10.10.62.214');
-  assert.equal(canonicalUser('TECHCORP\\Helena.Cardenas'), 'helena.cardenas');
-  assert.equal(canonicalUser('helena.cardenas@techcorp.example'), 'helena.cardenas');
+  assert.equal(canonicalUser('TECHCORP\\Jordan.Example'), 'jordan.example');
+  assert.equal(canonicalUser('jordan.example@techcorp.example'), 'jordan.example');
   assert.equal(canonicalUser('-'), undefined);
 });
 
 test('Elastic Agent Sysmon and Security records', () => {
-  const start = one({'@timestamp': '2026-09-21T17:21:26.904Z', host: {name: 'CLA-WS-214'}, user: {name: 'helena.cardenas'},
+  const start = one({'@timestamp': '2026-09-21T17:21:26.904Z', host: {name: 'CLA-WS-214'}, user: {name: 'jordan.example'},
     event: {code: '1', dataset: 'windows.sysmon_operational'}, winlog: {channel: 'Microsoft-Windows-Sysmon/Operational'},
     process: {name: '2.8.exe', pid: 8788, entity_id: '{26bbf027-6796-6ab1-6709-000000005c00}', executable: 'C:\\x\\2.8.exe', command_line: ' 2.8.exe ',
       hash: {sha256: 'AB'.repeat(32)}, parent: {name: 'explorer.exe', pid: 7412, entity_id: '{26BBF027-5E3E-6AB1-CF07-000000005C00}'}}});
   assert.deepEqual([start.kind, start.source, start.host], ['process_start', 'sysmon:1', 'cla-ws-214']);
   assert.deepEqual(start.proc, {guid: '26BBF027-6796-6AB1-6709-000000005C00', pid: 8788, path: 'C:\\x\\2.8.exe', name: '2.8.exe', cmd: '2.8.exe',
-    sha256: 'ab'.repeat(32), user: 'helena.cardenas'});
+    sha256: 'ab'.repeat(32), user: 'jordan.example'});
   assert.deepEqual(start.parent, {guid: '26BBF027-5E3E-6AB1-CF07-000000005C00', pid: 7412, name: 'explorer.exe'});
 
   const security = one({'@timestamp': '2026-09-21T17:21:26.905Z', host: {name: 'CLA-WS-214'}, event: {code: '4688', dataset: 'system.security'},

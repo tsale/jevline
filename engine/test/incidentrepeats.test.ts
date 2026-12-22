@@ -1,6 +1,6 @@
 // The incident's own program run again and again (a scheduled task every ten minutes) is one incident member
 // in each question, with how often and when it ran: as separate entries, a day of runs grew one request past
-// the model's input limit and every later check-in failed (CLA-WS-215 insetup.exe, 94 runs, HTTP 400).
+// the model's input limit and every later check-in failed (WS-04 setup.exe, 94 runs, HTTP 400).
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';

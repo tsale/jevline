@@ -17,9 +17,9 @@ export interface InvestigateOptions {
   threshold: number;
   /** The threshold for an account, host, address or domain that nothing outside the incident ever touched
    * (default 0.5, or `threshold` if that is lower). Jev scores such exclusive attacker infrastructure well
-   * below processes (0.55-0.77 for CLA-WS-219's C2) yet far above common infrastructure (0.05-0.20).
+   * below processes (0.55-0.77 for WS-02's C2) yet far above common infrastructure (0.05-0.20).
    * It also applies to a relaunch: a process running a file the incident wrote, started by persistence
-   * the incident registered (0.76 for CLA-WS-216's SmcGui.exe relaunched by its Run key). */
+   * the incident registered (0.76 for WS-03's agent.exe relaunched by its Run key). */
   entityThreshold?: number;
   /** Other members the analyst already confirmed (node keys): they start in the incident beside the seed,
    * from their own start, so one investigation covers them all. */
