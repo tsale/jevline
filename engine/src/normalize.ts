@@ -141,7 +141,7 @@ export function canonicalHost(v: unknown): string {
   return /^[0-9.]+$/.test(s) || s.includes(':') ? s : s.split('.')[0]!;
 }
 
-/** "TECHCORP\helena.cardenas" and "helena.cardenas@techcorp" both become "helena.cardenas". */
+/** "TECHCORP\jordan.example" and "jordan.example@techcorp" both become "jordan.example". */
 export function canonicalUser(v: unknown): string | undefined {
   const s = str(v)?.trim();
   if (!s || s === '-') return undefined;

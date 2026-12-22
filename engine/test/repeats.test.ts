@@ -43,8 +43,8 @@ test('runs: one per stretch of the same activity, split by a long pause, never a
 });
 
 test('numbers and generated tokens are not a change, except in the names of executables', () => {
-  assert.equal(variable('C:\\Users\\HELENA~1.CAR\\AppData\\Local\\Temp\\is-OB9B3JUD4C.tmp\\spoolsv.tmp /SL5="$8D0572,3755066"'),
-    'C:\\Users\\HELENA~#.CAR\\AppData\\Local\\Temp\\is-#.tmp\\spoolsv.tmp /SL5="$#,#"');
+  assert.equal(variable('C:\\Users\\JORDAN~1.EXA\\AppData\\Local\\Temp\\is-OB9B3JUD4C.tmp\\spoolsv.tmp /SL5="$8D0572,3755066"'),
+    'C:\\Users\\JORDAN~#.EXA\\AppData\\Local\\Temp\\is-#.tmp\\spoolsv.tmp /SL5="$#,#"');
   assert.equal(variable('C:\\Program Files (x86)\\Microsoft\\Edge'), 'C:\\Program Files (x86)\\Microsoft\\Edge', 'words stay');
   // A short switch picks what a command does: route print -4 and -6 are two commands, a PID is not a change.
   assert.notEqual(sameDetail('process_start', 'cmd.exe /c route print -4'), sameDetail('process_start', 'cmd.exe /c route print -6'));

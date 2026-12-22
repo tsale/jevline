@@ -100,7 +100,7 @@ test('infrastructure only the incident touched links at the lower entity thresho
 test('a file the incident wrote, started by persistence the incident registered, links at the lower threshold', async () => {
   const {EVENTS} = await import('./incident.ts');
   const base = standIn();
-  // Jev scores the relaunched updater 0.6: below the process threshold, as for CLA-WS-216's SmcGui.exe.
+  // Jev scores the relaunched updater 0.6: below the process threshold, as for WS-03's agent.exe.
   const updaterAt = (p: number) => async (body: string) => {
     const response = await base(body);
     const {state} = JSON.parse(body) as {state: {candidates?: Record<string, unknown>}};
