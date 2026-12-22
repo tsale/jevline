@@ -41,6 +41,15 @@ export const conclusiveInjection = (detail: string | undefined): boolean => {
 export const pathKey = (path: string): string => path.trim().replace(/^\\\\\?\\/, '').replace(/\//g, '\\').toLowerCase()
   .replace(/^\\device\\harddiskvolume\d+(?=\\)/, '').replace(/^[a-z]:(?=\\)/, '');
 
+/** A pipe's name, compared case-insensitively, or undefined when the record names no pipe: a source's label for an
+ * unnamed one (Sysmon writes "<Anonymous Pipe>"), a dash, or a pipe root with nothing after it. Every process with
+ * a redirected handle has such a pipe, so the label says nothing about who shares it. A real name keeps its leading
+ * backslash in these sources, so a pipe actually called "\<Anonymous Pipe>" still counts. */
+export function pipeKey(pipe: string | undefined): string | undefined {
+  const unnamed = !pipe || /^(<[^\\]*>|-|\\*|\\device\\namedpipe\\*|\\\\[.?]\\pipe\\*)$/i.test(pipe.trim());
+  return unnamed ? undefined : pipe.toLowerCase();
+}
+
 // Launchers that persistence often wraps around the real payload ("cmd.exe /c start payload.exe").
 const LAUNCHERS = /\\(cmd|powershell|pwsh|rundll32|regsvr32|wscript|cscript|mshta|conhost|explorer)\.exe$/i;
 
@@ -213,11 +222,13 @@ export function buildLinks(events: Event[], processes: Processes): Graph {
         if (w) add('dropped_and_loaded', w.key, from, e.t, w.seq, e.file_path, w.t);
         break;
       }
-      case 'pipe_create':
-        if (e.pipe) push(pipes, e.pipe.toLowerCase(), {t: e.t, key: from, seq: i});
+      case 'pipe_create': {
+        const name = pipeKey(e.pipe);
+        if (name) push(pipes, name, {t: e.t, key: from, seq: i});
         break;
+      }
       case 'pipe_connect': {
-        const w = e.pipe ? lastBefore(pipes.get(e.pipe.toLowerCase()), e.t, from) : undefined;
+        const name = pipeKey(e.pipe), w = name ? lastBefore(pipes.get(name), e.t, from) : undefined;
         if (w) add('pipe', w.key, from, e.t, i, e.pipe);
         break;
       }

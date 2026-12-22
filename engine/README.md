@@ -99,7 +99,7 @@ files ─▶ read ─▶ normalize ─▶ processes ─▶ links ─▶ rounds o
    | `opened_for_injection` | a handle with VM write and operation, create thread, or full access (credential reads such as `0x1410` are activity, not links) |
    | `dropped_and_ran` | the last process to write the file (or one with the same SHA-256) a process started from |
    | `dropped_and_loaded` | the last process to write a DLL another process loaded |
-   | `pipe` | the creator and a client of a named pipe |
+   | `pipe` | the creator and a client of a named pipe (not an unnamed one: Sysmon labels all of those `<Anonymous Pipe>`) |
    | `persisted_and_ran` | a Run key, Winlogon or logon-script value, service, scheduled task, IFEO entry or Startup-folder shortcut, linked to the next start of the payload it launches |
    | `persists` | the process that registered that persistence (or, when a service did it, the job or process that asked it to) and the last process to write the payload before the registration, linked to the registration itself |
 
