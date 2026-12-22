@@ -207,7 +207,7 @@ node engine/bench/jev-batching.ts export.ndjson --seed name:2.8.exe --context ".
 ```
 
 **Live, with entities (October 2026).** On the same export, with accounts, hosts, addresses and domains linkable, the investigation took 341 requests and 7.5 s.
-- **Linked from the processes into the attacker's infrastructure:** the C2 `203.0.113.107` and two other addresses 2.8.exe contacted, the hollowed Notepad's `sxdment.click`, and twelve algorithmically generated domains the fake `spoolsv.tmp` copies looked up.
+- **Linked from the processes into the attacker's infrastructure:** the C2 `193.178.158.107` and two other addresses 2.8.exe contacted, the hollowed Notepad's `sxdment.click`, and twelve algorithmically generated domains the fake `spoolsv.tmp` copies looked up.
 - **Rejected:** `www.google.com` and the Google and Bing addresses 2.8.exe touched (0.29–0.73).
 - **Just under 0.8, flagged for review:** three ground-truth items: the DGA domain `dym1vps…com` (0.79), the Telegram C2 `149.154.166.110` (0.79) and `193.178.158.65` (0.59).
 
@@ -220,7 +220,7 @@ node engine/bench/jev-batching.ts export.ndjson --seed name:2.8.exe --context ".
 
 - **Elastic Defend alone** misses four `RuntimeBroker.exe` injections it didn't record (only one appears in its API events). It also scored the relaunched `a2p9xg7d.exe` at 0.77 and `FnHotkeyUtility.exe` (9644) at 0.75, which cost the installer's two descendants as well.
 - **With the Windows logs** the injections and the installer chain are linked. The only miss is `FnHotkeyUtility.exe` (9644) at 0.76. The one extra process is the `msedge.exe` that the hollowed Notepad started and injected, which the chain lists for Chrome but not Edge.
-- **Linked infrastructure:** the C2 `203.0.113.107`, the Telegram C2 `149.154.166.110` (0.81) and the DGA domain `dym1vps…com` (0.82), all three previously just under the threshold, plus `sxdment.click` and the DGA domains the fake `spoolsv.tmp` copies looked up.
+- **Linked infrastructure:** the C2 `193.178.158.107`, the Telegram C2 `149.154.166.110` (0.81) and the DGA domain `dym1vps…com` (0.82), all three previously just under the threshold, plus `sxdment.click` and the DGA domains the fake `spoolsv.tmp` copies looked up.
 - **Run to run:** a later run on the same inputs, in the [README's results](../README.md#results-on-a-real-intrusion), found the same for these two inputs (33 and 40 of 41) but asked 392 and 1,123 questions. Jev's answers near the threshold vary a little between runs, and when a borderline process with many children joins, its children become candidates too.
 - **Folding:** the combined incident's 1,495 members are shown as 99 rows, and its 21,795 events as 2,512 timeline rows. 2.8.exe's 1,591 connections to its C2, every ~290 s for five days, are one row.
 
