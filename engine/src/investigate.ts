@@ -6,7 +6,7 @@
 import type {EntityType, Event, Link, LinkType, ProcessNode} from './model.ts';
 import {isInternal} from './entities.ts';
 import type {Graph} from './links.ts';
-import {identicalMembers, variable} from './repeats.ts';
+import {identicalMembers, variable, withoutPowerShellNames} from './repeats.ts';
 import {compareLinks, conclusiveInjection, describe, EXECUTABLE, injectionCapable, PERSISTENCE_KEY, UNDIRECTED} from './links.ts';
 import type {JevClient, JevResponse} from './jev.ts';
 import {sha256} from './jev.ts';
@@ -191,7 +191,7 @@ function thresholdFor(ctx: Context, key: string, options: InvestigateOptions, li
   return exclusive(ctx, key) || relaunched(ctx, key, links) ? Math.min(options.threshold, options.entityThreshold ?? 0.5) : options.threshold;
 }
 
-/** Candidates that Jev would see identically apart from PID and start time share one question. */
+/** Candidates that Jev would see identically apart from PID, start time and PowerShell's own generated names share one question. */
 function group(ctx: Context, pending: [string, Link[]][], enabled: boolean): Group[] {
   if (!enabled) return pending.map(member => ({members: [member]}));
   const groups = new Map<string, Group>();
@@ -200,6 +200,11 @@ function group(ctx: Context, pending: [string, Link[]][], enabled: boolean): Gro
     // Jobs a service repeats (an updater's downloads) differ only in generated names: one question for them.
     if (Array.isArray(what.did)) what.did = (what.did as string[]).map(text => variable(text));
     const {since: _since, ...did} = activity(ctx, key, firstLink(links));
+    // Every PowerShell start leaves names of its own making; they must not turn each run of a task into a question.
+    for (const list of ['wrote', 'pipes'] as const) {
+      const names = (did as Partial<Activity>)[list];
+      if (Array.isArray(names)) (did as Partial<Activity>)[list] = names.map(withoutPowerShellNames);
+    }
     const id = JSON.stringify([what, links.map(l => [l.type, sameAs(ctx, l.from === key ? l.to : l.from), l.detail]), did]);
     const g = groups.get(id);
     if (g) g.members.push([key, links]); else groups.set(id, {members: [[key, links]]});

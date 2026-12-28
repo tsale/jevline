@@ -21,6 +21,13 @@ export const variable = (text: string, command = false): string =>
     && !(command && SWITCH.test(t) && /(?:^|\s)[-/]$/.test(text.slice(Math.max(0, at - 2), at))) ? '#' : t);
 const SWITCH = /^\d{1,2}$/;
 
+/** Text without the names PowerShell itself makes up on every start: the script it writes to test application
+ * control (__PSScriptPolicyTest_abcd1234.xyz.ps1) and its host pipe (\PSHost.<start time>.<pid>.<domain>.<host>).
+ * Only these exact forms, and only the made-up part: the folder, the extension and every other name stay. */
+export const withoutPowerShellNames = (text: string): string => text
+  .replace(/(^|[\\/])__PSScriptPolicyTest_[a-z0-9]{8}\.[a-z0-9]{3}(\.psm?1)$/i, '$1__PSScriptPolicyTest_#$2')
+  .replace(/(^|\\)PSHost\.\d+\.\d+\./i, '$1PSHost.#.#.');
+
 /** What two events' details must share to be the same activity: a command line, a registry key path or
  * the name of a file that is not an executable, apart from their changing parts; registry values and
  * anything else exactly. */
